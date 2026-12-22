@@ -64,9 +64,21 @@ pub fn start(window: &impl HasWindowHandle, path: PathBuf) -> bool {
     }
 }
 
+thread_local! {
+    static CLOSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How often [`editor_closed`] ran on this thread (the tests; it does nothing but count where
+/// there is nothing to cancel).
+#[doc(hidden)]
+pub fn closes() -> u32 {
+    CLOSES.get()
+}
+
 /// The editor closes: drags posted and not begun are dropped (Windows kills their timers; see
 /// `editor::cancel_posts`).
 pub fn editor_closed() {
+    let _ = CLOSES.try_with(|c| c.set(c.get() + 1));
     #[cfg(windows)]
     windows::cancel();
 }

@@ -1530,7 +1530,7 @@ thread per open editor that keeps the earliest requested time and, at it, sets n
 `RepaintNotifier`, which egui-baseview's window timer polls every 1/64 s outside the frame and
 turns into a redraw. With no request the thread sleeps and the window does not draw, so a
 still panel costs no CPU; playing, it draws at the panel's meter rate. The thread ends when the
-editor closes (`editor_closed`). Whether a window the host hides but keeps open still draws
+editor closes ("Closing the editor" below). Whether a window the host hides but keeps open still draws
 is the display link's (it is paused while nothing is requested).
 
 **Fonts.** egui 0.37 has no default features; the standalone app gets `default_fonts` (and the
@@ -1607,12 +1607,46 @@ opened.
 **No panic reaches the host.** Every method of `OrbEditor` (`spawn`, `size`, `resize_hint`)
 and of `OrbHandle` (`run_until_closed`, `set_parent`, `show`, `hide`, `set_size`,
 `adjust_size`, `set_fallback_scale_factor`, the main-thread, key, state and parameter
-callbacks), the egui app's `build`, frame, `resized` and `editor_closed`, and the posted
+callbacks), the egui app's `build`, frame, `resized` and closing, and the posted
 resize request run under `editor::guard` (`catch_unwind`): a panic is logged (`nice_error!`)
 and becomes an error or a safe fallback (no adjustment, the default size, the default resize
 hint, the state's size unchanged), so the host gets no editor (`gui.create` false) or an
 empty window instead of an abort. nice-plug has no hook of its own for this. (The test of
 this, `tests/clap_gui.rs`, went with the CLAP format, task-278.)
+
+**Closing the editor** (task-385). The end of a window is the drop of its app. nice-plug-egui
+0.6.0 declares `NiceEguiApp::editor_closed` and calls it nowhere, and neither do egui-baseview
+0.9.0 and nice-plug 0.4.2 (read in their sources). nice-plug keeps the plugin's editor object
+alive (our `OrbEditor`, or the effects' `FxEditor`), but its `open` makes a new `EguiEditor` for
+each window (`create_egui_editor`) and drops it on return, so the window's `UserAppWrapper`
+holds the last `Arc` of the app. `EditorApp`'s `Drop` therefore runs the closing: the repaint
+clock and the log's probe end, the panel is dropped (an open gesture ends), the randomizer's
+overlay is restored (`OrbParams::restore_unsaved`) and drags not begun are cancelled. It deletes
+no clips: a host may still refer to a file it was given (section 12). It runs once, also if a
+later nice-plug-egui calls `editor_closed` first (a `build` after that arms it again), and also
+for a window whose opening failed (its app is dropped unbuilt). `FxApp` has no `Drop` of its own: its closing only drops its fields,
+which the drop of the app does anyway.
+
+- **Reopening.** nice-plug holds one window per instance (`attached` does nothing while there is
+  one; `removed` drops it), so the old app is normally gone before a new one is built. baseview
+  0.4.2 defers the drop when the window is closed from inside its own callback (macOS,
+  `WindowHandlerContainer::destroy`); a new window could then be built before the old app is
+  dropped. The late closing would take back a new window's overlay only if its user had rolled
+  one while the old callback was still running, which needs a modal loop inside that callback;
+  our callbacks run none (the pattern drag is posted and runs outside them).
+  `drag::editor_closed` cancels the posted drags of the whole UI thread, not of one window
+  (Windows); a posted drag waits one 0 ms timer with the button held, so another window's closing
+  is not expected in between, and would only drop that drag.
+- **Threads.** On macOS and Windows the drop is on the main thread, inside
+  `IPlugView::removed`. On X11 it is on baseview's window thread while the main thread waits in
+  `removed`: the closing locks only the instance's `Main` (which nothing holds across `removed`;
+  the command queue's push does not block; the engine's garbage it drops may be dropped on any
+  thread but the process side's), and `drag::editor_closed` cancels nothing there (its timers are
+  Windows', a thread-local of the main thread). Dropping the panel also ends an open knob gesture,
+  which calls the host (`endEdit`) from that same thread ("Host gestures", known limits).
+
+`tests/editor.rs`, `close::closing_the_window_ends_the_editor_once`, runs `IPlugView::removed`
+on nice-plug's VST3 wrapper with a stand-in window that holds the real `EditorApp`.
 
 **The panel's commands** (`PluginPort`, orb-ui's `link::Port`): a control's message becomes its
 host parameter (`params::of_command`, "Host gestures" below), so the host records and saves it
@@ -1696,11 +1730,7 @@ whoever wrote it and a value sent back equal does nothing; the parameters have n
 no value callback. nice-plug stores the plain and the normalized value separately, so two
 writers at one moment can leave them of two writes: `HostParam::write` checks both and repeats.
 
-Closing the window does drop the app, which is easy to misread, since nice-plug keeps the plugin's
-editor object alive: that object is our `OrbEditor` (or the effects' `FxEditor`), whose `open` makes
-a new `EguiEditor` for each window (`create_egui_editor`) and drops it on return. The window's
-`UserAppWrapper` then holds the last `Arc` of the app, and dropping the window drops
-`EditorApp` or `FxApp` and with it `Gestures`.
+Closing the window drops the app, and with it `Gestures` ("Closing the editor" above).
 
 Known limits. A host that answers `endEdit` during `IPlugView::removed` with a
 `setParamNormalized` of another value, while it does not process, would find nice-plug's window
@@ -1899,8 +1929,8 @@ or gate patterns D1..D8, and its other notes and every drum note (36 and up) wou
 **The file.** The clip is written to `OpenRB-338/clips/<pid>-<ms>-<n>/` in the temporary folder,
 under the name the host gives its item: `303-1 A1.mid`, `303-2 B4.mid`, `808 C2.mid`, `909 D8.mid`.
 Each drag-out has a folder of its own, so the name can repeat. The folders are swept
-(`clip::sweep`): one older than 10 minutes (`clip::KEEP`) is removed at the next drag-out and at
-every editor close, from any process's editors. Hosts read a dropped MIDI file at the drop, a
+(`clip::sweep`): one older than 10 minutes (`clip::KEEP`) is removed at the next drag-out, from
+any process's editors (not at the editor's close, task-385). Hosts read a dropped MIDI file at the drop, a
 few seconds at most. On Windows, a folder whose file a host still holds open stays until a
 later sweep. A host that kept a reference to the dropped file instead of importing its notes
 would lose the clip at the sweep; Reaper is to be checked (task-203's review).

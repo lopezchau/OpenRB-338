@@ -632,8 +632,11 @@ impl Main {
     fn send(&mut self, c: Command) -> Result<(), String> {
         match &mut self.player {
             Some(p) => {
-                // what the process side let go of (an old song, a mod) is dropped here, on the
-                // main thread, so that the garbage queue has room for the command
+                // what the process side let go of (an old song, a mod) is dropped here, so that
+                // the garbage queue has room for the command. The calling thread is the host's
+                // main thread or the editor's (on X11 baseview's window thread, also in the
+                // editor's closing while the main thread waits), never the process side's;
+                // `Main`'s lock makes it the queue's one consumer at a time
                 p.collect_garbage();
                 p.send(c)
                     .map_err(|_| "the plugin's command queue is full".to_string())

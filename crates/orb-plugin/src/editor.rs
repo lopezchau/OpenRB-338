@@ -365,18 +365,11 @@ impl OrbEditor {
             }
             None => (None, None),
         };
-        let notifier = RepaintNotifier::new();
         let handle_route = route.clone();
-        let app = EditorApp {
-            params: self.params.clone(),
-            scale: self.scale.clone(),
-            route,
-            drag: Pending::default(),
-            notifier: notifier.clone(),
-            clock: None,
-            app: None,
-            probe: None,
-        };
+        let mut app = EditorApp::new(self.params.clone());
+        app.scale = self.scale.clone();
+        app.route = route;
+        let notifier = app.notifier.clone();
         let editor = create_egui_editor(state, notifier, settings, app)
             .ok_or("the egui editor could not be made")?;
         let s = editor.spawn(
@@ -398,7 +391,12 @@ impl OrbEditor {
 }
 
 /// The egui app of one open editor window.
-struct EditorApp {
+///
+/// The window's end is its drop: nice-plug-egui 0.6.0 declares [`NiceEguiApp::editor_closed`] and
+/// calls it nowhere, so [`Drop`] runs the closing (task-385; `docs/plugin.md`, "Closing the
+/// editor"). Public for the tests of that.
+#[doc(hidden)]
+pub struct EditorApp {
     params: Arc<OrbParams>,
     scale: Arc<Mutex<f64>>,
     route: Option<HostRoute>,
@@ -411,6 +409,57 @@ struct EditorApp {
     app: Option<App>,
     /// The window's diagnostics while the plugin log is on (task-260).
     probe: Option<plugin_log::Probe>,
+    /// [`EditorApp::close`] has run since the last `build`.
+    closed: bool,
+}
+
+impl EditorApp {
+    /// The app of a window of the plugin `params`, before the window opens.
+    pub fn new(params: Arc<OrbParams>) -> Self {
+        EditorApp {
+            params,
+            scale: Arc::new(Mutex::new(1.0)),
+            route: None,
+            drag: Pending::default(),
+            notifier: RepaintNotifier::new(),
+            clock: None,
+            app: None,
+            probe: None,
+            closed: false,
+        }
+    }
+
+    /// The panel of an app no window has built (the tests).
+    pub fn set_panel(&mut self, app: App) {
+        self.app = Some(app);
+    }
+
+    /// Ends the editor, once: the window's drop, or `editor_closed` before it. On X11 this runs
+    /// on the window's thread while the main thread waits for it: nothing here may wait for
+    /// the main thread.
+    fn close(&mut self) {
+        if std::mem::replace(&mut self.closed, true) {
+            return;
+        }
+        // the clock's thread ends (dropping it stops it), and the probe's
+        let (clock, probe) = (self.clock.take(), self.probe.take());
+        let _ = guard("editor close", move || drop((clock, probe)));
+        // dropping the panel (an open gesture ends); a panic in its drop is logged
+        let app = self.app.take();
+        let _ = guard("editor close", move || drop(app));
+        // the randomizer's overlay ends with the editor: the engine plays the song's patterns
+        // again (task-379)
+        let _ = guard("editor close", || self.params.restore_unsaved());
+        // drags not begun are dropped; the clips stay, the next drag-out removes the old ones
+        // (a host may still refer to a file it was given)
+        let _ = guard("editor close", drag::editor_closed);
+    }
+}
+
+impl Drop for EditorApp {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 impl NiceEguiApp for EditorApp {
@@ -420,6 +469,7 @@ impl NiceEguiApp for EditorApp {
         gui_context: GuiContext,
         frame: &mut Frame,
     ) -> Result<(), HandlerError> {
+        self.closed = false;
         frame.set_key_capture(KeyCapture::IgnoreAll);
         self.probe = guard("build", || {
             plugin_log::Probe::start(frame.baseview_window())
@@ -513,20 +563,7 @@ impl NiceEguiApp for EditorApp {
     }
 
     fn editor_closed(&mut self) {
-        // the clock's thread ends (dropping it stops it), and the probe's
-        self.clock = None;
-        self.probe = None;
-        // dropping the panel; a panic in its drop is logged
-        let app = self.app.take();
-        let _ = guard("editor_closed", move || drop(app));
-        // the randomizer's overlay ends with the editor: the engine plays the song's patterns
-        // again (task-379)
-        let _ = guard("editor_closed", || self.params.restore_unsaved());
-        // drags not begun are dropped; old clips are removed
-        let _ = guard("editor_closed", || {
-            drag::editor_closed();
-            clip::sweep(&clip::clips_dir(), clip::KEEP);
-        });
+        self.close();
     }
 }
 

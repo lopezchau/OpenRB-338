@@ -2724,7 +2724,8 @@ and its panel are open.
   reopened editor shows what plays. Closing the plugin's editor (its GUI) with the panel open,
   or a failed frame that drops the panel, restores the song's patterns too: the instance keeps
   a list of the patterns it sent unsaved and sends the document's again
-  (`OrbParams::restore_unsaved`, from `EditorApp::editor_closed`, the failed frame and the next
+  (`OrbParams::restore_unsaved`, from the drop of `EditorApp` when the window closes,
+  `docs/plugin.md` "Closing the editor"; also from the failed frame and the next
   opening for what a full queue refused).
 - A new song (File > New, Open, a plugin's state or song load) closes the panel and ends an
   Apply's rest, also when the panel is closed: no overlay of the old song reaches the new one.

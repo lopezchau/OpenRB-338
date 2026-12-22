@@ -622,8 +622,8 @@ fn the_randomizers_overlay_stays_out_of_the_plugins_state_until_apply() {
 
 /// task-379, the review: the plugin's GUI closing with the randomizer's panel open drops the
 /// panel (the App) without its per-frame restore; the instance then sends the document's
-/// pattern again (`OrbParams::restore_unsaved`, which `EditorApp::editor_closed` and a failed
-/// frame call), so the engine plays the base.
+/// pattern again (`OrbParams::restore_unsaved`, which the closing of `EditorApp` and a failed
+/// frame call; [`close`] runs the real close), so the engine plays the base.
 #[test]
 fn closing_the_plugins_gui_with_the_panel_open_restores_the_base() {
     let mut h = Harness::new(with("303_accent0"));
@@ -2325,4 +2325,257 @@ fn host_values_in_a_drag_neither_swallow_a_value_nor_move_the_knob() {
     assert!(quiet.0.len() >= 8, "{quiet:?}");
     assert_eq!(quiet.0.last(), Some(&quiet.2));
     assert_eq!(played, quiet);
+}
+
+// ---- task-385: a closed window ends the editor ------------------------------------------------
+
+/// The real close: nice-plug's VST3 wrapper drops the window inside `IPlugView::removed`, and
+/// with it the [`EditorApp`]; nice-plug-egui never calls `editor_closed`. The plugin around it
+/// and the window are stand-ins.
+mod close {
+    use std::cell::{Cell, RefCell};
+    use std::error::Error;
+    use std::ffi::c_void;
+    use std::num::NonZeroU32;
+    use std::ptr::null_mut;
+    use std::rc::{Rc, Weak};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use nice_plug::editor::dpi::NativeSize;
+    use nice_plug::editor::{DummyEditorError, EditorHandle, HostMethods, SpawnedEditor};
+    use nice_plug::wrapper::vst3::Wrapper;
+    use nice_plug_egui::NiceEguiApp;
+    use orb_plugin::drag;
+    use orb_plugin::editor::EditorApp;
+    use vst3::Steinberg::Vst::{IComponent, IEditController, IEditControllerTrait};
+    use vst3::Steinberg::{IPlugView, IPlugViewTrait, IPluginBaseTrait, kResultOk};
+    use vst3::{ComPtr, ComWrapper};
+
+    use super::*;
+
+    thread_local! {
+        /// The app of the next window, and the one of the window the wrapper holds.
+        static NEXT: Cell<Option<EditorApp>> = const { Cell::new(None) };
+        static OPEN: RefCell<Weak<EditorApp>> = const { RefCell::new(Weak::new()) };
+    }
+
+    #[derive(Params, Default)]
+    struct NoParams {}
+
+    #[derive(Default)]
+    struct Shell;
+
+    impl Plugin for Shell {
+        const NAME: &'static str = "test";
+        const VENDOR: &'static str = "test";
+        const URL: &'static str = "";
+        const EMAIL: &'static str = "";
+        const VERSION: &'static str = "0";
+        const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        }];
+        type Editor = ShellEditor;
+        type SysExMessage = ();
+        type BackgroundTask = ();
+
+        fn params(&self) -> Arc<dyn Params> {
+            Arc::new(NoParams {})
+        }
+
+        fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<ShellEditor> {
+            Some(ShellEditor)
+        }
+
+        fn process(
+            &mut self,
+            _: &mut Buffer,
+            _: &mut AuxiliaryBuffers,
+            _: &mut impl ProcessContext<Self>,
+        ) -> ProcessStatus {
+            ProcessStatus::Normal
+        }
+    }
+
+    impl Vst3Plugin for Shell {
+        const VST3_CLASS_ID: [u8; 16] = *b"orb test close..";
+        const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument];
+    }
+
+    struct ShellEditor;
+
+    impl Editor for ShellEditor {
+        type Handle = ShellHandle;
+
+        fn spawn(
+            &self,
+            _: Option<ParentWindowHandle>,
+            _: bool,
+            _: Option<f64>,
+            _: GuiContext,
+            _: Option<HostMethods>,
+        ) -> Result<SpawnedEditor<ShellHandle>, Box<dyn Error>> {
+            let window = Rc::new(NEXT.take().expect("an app"));
+            OPEN.set(Rc::downgrade(&window));
+            Ok(SpawnedEditor {
+                handle: ShellHandle,
+                window,
+            })
+        }
+
+        fn size(&self) -> NativeSize<u32> {
+            NativeSize::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1)
+        }
+    }
+
+    struct ShellHandle;
+
+    impl EditorHandle for ShellHandle {
+        type Window = Rc<EditorApp>;
+        type Error = DummyEditorError;
+
+        fn run_until_closed(_: Self::Window) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn set_parent(&self, _: ParentWindowHandle, _: &Self::Window) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn show(&self, _: &Self::Window) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn hide(&self, _: &Self::Window) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn set_size(&self, _: NativeSize<u32>, _: &Self::Window) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn host_main_thread_callback(&self, _: &Self::Window) {}
+        fn param_value_changed(&self, _: &str, _: f32) {}
+        fn param_modulation_changed(&self, _: &str, _: f32) {}
+    }
+
+    /// Sets the folder `dir`'s time of change `by` before now.
+    fn backdate(dir: &std::path::Path, by: Duration) {
+        let mut o = std::fs::File::options();
+        #[cfg(unix)]
+        o.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS for a folder
+            o.access_mode(0x100).custom_flags(0x0200_0000);
+        }
+        let time = std::time::SystemTime::now() - by;
+        o.open(dir).unwrap().set_modified(time).unwrap();
+    }
+
+    /// Opens a window that holds `app` and removes it, as a host does.
+    fn open_and_remove(app: EditorApp) {
+        let wrapper = ComWrapper::new(Wrapper::<Shell>::new());
+        let component = wrapper.to_com_ptr::<IComponent>().unwrap();
+        let controller = wrapper.to_com_ptr::<IEditController>().unwrap();
+        NEXT.set(Some(app));
+        let kind = if cfg!(target_os = "macos") {
+            c"NSView"
+        } else if cfg!(windows) {
+            c"HWND"
+        } else {
+            c"X11EmbedWindowID"
+        };
+        // SAFETY: the wrapper is alive; the stand-in window does not look at its parent
+        unsafe {
+            assert_eq!(component.initialize(null_mut()), kResultOk);
+            let view = ComPtr::<IPlugView>::from_raw(controller.createView(c"editor".as_ptr()));
+            let view = view.expect("a view");
+            let parent = std::ptr::dangling_mut::<c_void>();
+            assert_eq!(view.attached(parent, kind.as_ptr()), kResultOk);
+            assert!(OPEN.with_borrow(|a| a.upgrade()).is_some(), "open");
+            assert_eq!(view.removed(), kResultOk);
+            assert!(OPEN.with_borrow(|a| a.upgrade()).is_none(), "dropped");
+            assert_eq!(component.terminate(), kResultOk);
+        }
+    }
+
+    /// An editor playing the randomizer's overlay with a knob held, and its window closed:
+    /// the engine is back on the document's pattern, the gesture has ended once, the drag
+    /// cleanup has run once and an old clip is still there. With `editor_closed` called first,
+    /// the drop after it does nothing more.
+    #[test]
+    fn closing_the_window_ends_the_editor_once() {
+        // the clips are under the temporary folder: the test runs in a process with a temporary
+        // folder of its own, so that nothing touches the user's clips
+        const OWN: &str = "orb-close-test";
+        if std::env::temp_dir().file_name() != Some(OWN.as_ref()) {
+            let dir = tempfile::tempdir().unwrap();
+            let own = dir.path().join(OWN);
+            std::fs::create_dir(&own).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "close::closing_the_window_ends_the_editor_once"])
+                .envs([("TMPDIR", &own), ("TMP", &own), ("TEMP", &own)])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        for told in [false, true] {
+            let mut h = Harness::new(with("303_accent0"));
+            let knob = name(&h, "d1c3");
+            calls(&h);
+            let c = press(&mut h, CUTOFF);
+            h.move_to(c - Vec2::new(0.0, 8.0));
+            h.app.open_pattern_editor(0);
+            h.app.set_randomizer_seed(0, 5);
+            h.app.editor_act(0, Act::Dice);
+            for _ in 0..3 {
+                h.frame(vec![]);
+                h.process(&[]);
+            }
+            let p = h.app.pattern_editor(0).pattern as usize;
+            let base = h.params.main().doc.patterns[0][98 * p..][..98].to_vec();
+            let engine = |h: &mut Harness| {
+                h.core.audio_mut().current_mut().frame.devices.channels[0]
+                    .patterns_mut()
+                    .unwrap()[98 * p..][..98]
+                    .to_vec()
+            };
+            let over = h.app.randomizer_overlay(0).expect("an overlay");
+            assert_ne!(over, base);
+            assert_eq!(engine(&mut h), over, "the engine plays the overlay");
+
+            // a clip old enough for a drag-out's sweep
+            let old = clip::clips_dir().join(format!("old-{told}"));
+            std::fs::create_dir_all(&old).unwrap();
+            backdate(&old, 2 * clip::KEEP);
+            let gui = GuiContext::new(h.host.clone());
+            let other = editor_app(Arc::new(OrbParams::new()), gui, settings());
+            let mut app = EditorApp::new(h.params.clone());
+            app.set_panel(std::mem::replace(&mut h.app, other));
+            let closes = drag::closes();
+            if told {
+                app.editor_closed();
+                h.process(&[]);
+                assert_eq!(engine(&mut h), base);
+                assert_eq!(drag::closes(), closes + 1);
+                // what a second run would undo
+                let again = orb_player::Command::Pattern {
+                    device: orb_plugin::instance::ROWS[0],
+                    pattern: p as u8,
+                    bytes: over.clone().into(),
+                };
+                h.params.edit_unsaved(again).unwrap();
+            }
+            open_and_remove(app);
+            h.process(&[]);
+            if told {
+                assert_eq!(engine(&mut h), over, "not restored again");
+            } else {
+                assert_eq!(engine(&mut h), base, "the engine plays the base again");
+            }
+            assert_eq!(drag::closes(), closes + 1, "the drag cleanup, once");
+            assert!(old.exists(), "no clip is deleted");
+            one_gesture(&calls(&h), &knob);
+        }
+    }
 }
