@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@pingw33n'
 created_date: '2026-12-04T17:14:00Z'
-updated_date: '2026-12-04T17:23:00Z'
+updated_date: '2026-12-22T12:05:00Z'
 labels:
   - decision
   - ui
@@ -58,3 +58,9 @@ Where new items go, if added: recommendation, in the original's order and groups
 <!-- AC:BEGIN -->
 - [ ] #1 The user decides each difference of items 1..22 (keep, or which option); the agreed changes become follow-up tasks (labels, a description an agent can act on alone, To Do), and this task's final summary lists them with the date
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user decided items 17 and 19 on 2026-12-22: option C, the original's Randomize and Alter menu commands are not added for the 808 and 909; the randomizer panel in the drum editors replaces them. The other items stay open.
+<!-- SECTION:NOTES:END -->
