@@ -82,6 +82,28 @@ fn first_press(ui: &Ui, p: Placed, r: &Response) -> bool {
     first
 }
 
+/// Before a frame's input: nothing is held yet, and whether the window lost the focus (a press
+/// after the loss is a new drag).
+pub(crate) fn begin_input(panel: &mut Panel, ui: &Ui) {
+    panel.held = None;
+    panel.focus_lost = ui.input(|i| {
+        let last = i.events.iter().rev().find_map(|e| match e {
+            egui::Event::WindowFocused(on) => Some(!on),
+            egui::Event::PointerButton { pressed: true, .. } => Some(false),
+            _ => None,
+        });
+        last.unwrap_or(false)
+    });
+}
+
+/// The control `id` is held: a press, or a change since (`events` pending before the frame's
+/// input on it), grabs it ([`Panel::grabbed`]).
+fn grab(panel: &mut Panel, id: &str, press: bool, events: usize) {
+    if press || panel.events.len() > events {
+        panel.grabbed = Some(id.to_string());
+    }
+}
+
 /// What a control's input reads beside the panel: whether a computer key holds the control (the
 /// main window's keyboard), and the value a double click resets a knob to.
 pub(crate) struct Aux<'a> {
@@ -172,6 +194,7 @@ fn knob(panel: &mut Panel, ui: &mut Ui, view: &View, placed: Placed, aux: &Aux) 
     }
     if down {
         panel.held = Some(c.id.clone());
+        let events = panel.events.len();
         if !g.down {
             // Mouse down grabs the knob where it is (no jump); Shift now means fine.
             g.p0 = panel.knob(&c.id);
@@ -182,6 +205,7 @@ fn knob(panel: &mut Panel, ui: &mut Ui, view: &View, placed: Placed, aux: &Aux) 
             let v = behavior::knob_drag(g.p0, g.y0, p.y, c.knob_span(), g.fine);
             panel.set_knob(&c.id, v);
         }
+        grab(panel, &c.id, !g.down, events);
     }
     g.down = down;
     ui.data_mut(|d| d.insert_temp(id, g));
@@ -207,6 +231,7 @@ fn fader(panel: &mut Panel, ui: &mut Ui, view: &View, placed: Placed) {
     }
     if down {
         panel.held = Some(c.id.clone());
+        let events = panel.events.len();
         if !g.down {
             let y = press_origin(ui, view).map_or(0.0, |p| p.y) - c.y;
             let p = panel.fader(&c.id);
@@ -219,6 +244,7 @@ fn fader(panel: &mut Panel, ui: &mut Ui, view: &View, placed: Placed) {
         if let Some(p) = pointer(ui, view) {
             panel.set_fader(&c.id, behavior::fader_drag(g.p0, g.y0, p.y, &f));
         }
+        grab(panel, &c.id, !g.down, events);
     }
     g.down = down;
     ui.data_mut(|d| d.insert_temp(id, g));
@@ -467,5 +493,74 @@ impl App {
                 self.panel.select_instrument(a.section == "tr808", i);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The controller's grab (task-384) over frames whose layout changes: a drag keeps its
+    /// control grabbed, also held still, and a layout without the control (another skin's)
+    /// lets go of it for good.
+    #[test]
+    fn a_grabbed_control_is_let_go_of_when_it_goes_away() {
+        let all = crate::layout::controls();
+        let at = |id: &str| {
+            all.iter()
+                .position(|c| c.id == id && c.kind == "knob")
+                .unwrap()
+        };
+        let (n, other) = (at("tb303_1.cutoff"), at("tb303_2.cutoff"));
+        let ctx = egui::Context::default();
+        let size = egui::Vec2::new(crate::layout::PANEL_W, crate::layout::PANEL_H);
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, size);
+        let view = View::fit_size(screen, 1.0, size);
+        let mut panel = Panel::new();
+        let mut time = 0.0;
+        let mut frame = |panel: &mut Panel, shown: usize, events: Vec<egui::Event>| {
+            time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                begin_input(panel, ui);
+                let aux = Aux {
+                    key_held: &|_| false,
+                    knob_default: &|_| None,
+                };
+                control_input(panel, ui, &view, &all[shown], shown, time, &aux);
+            });
+            out.textures_delta.clear();
+            panel.events.clear();
+            panel.let_go();
+            panel.grabbed.clone()
+        };
+        let c = &all[n];
+        let pos = view.rect(c.x, c.y, c.w, c.h).center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        assert_eq!(
+            frame(&mut panel, n, vec![egui::Event::PointerMoved(pos)]),
+            None
+        );
+        assert_eq!(
+            frame(&mut panel, n, vec![button(true)]).as_deref(),
+            Some(c.id.as_str())
+        );
+        for _ in 0..5 {
+            assert_eq!(frame(&mut panel, n, vec![]).as_deref(), Some(c.id.as_str()));
+        }
+        assert_eq!(frame(&mut panel, other, vec![]), None);
+        // the control is back with the button still down: egui has dropped the press
+        assert_eq!(frame(&mut panel, n, vec![]), None);
+        assert_eq!(frame(&mut panel, n, vec![button(false)]), None);
     }
 }

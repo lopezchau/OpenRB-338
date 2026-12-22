@@ -24,7 +24,7 @@ use egui::{CursorIcon, Id, Rect, Sense, Ui, Vec2};
 
 use crate::app::{ResizeTrack, View, flush_part_textures};
 use crate::art::PartSet;
-use crate::controller::{Aux, control_input};
+use crate::controller::{Aux, begin_input, control_input};
 use crate::embed::{Lit, MENU_H, corner_rect, paint_grip};
 use crate::model::{Event, Panel};
 use crate::skin::svg::SvgSkin;
@@ -214,6 +214,18 @@ impl FxView {
         &self.panel
     }
 
+    /// The knob or fader the user has hold of (its layout id): after [`FxView::show`], the one
+    /// the frame's changes belong to; after [`FxView::let_go`], the one still held.
+    pub fn grabbed(&self) -> Option<&str> {
+        self.panel.grabbed.as_deref()
+    }
+
+    /// The caller took the frame's changes: a control the user released is let go of
+    /// ([`Panel::let_go`]).
+    pub fn let_go(&mut self) {
+        self.panel.let_go();
+    }
+
     /// One frame: the menu bar, the desk and the section with the controls at `values` (layout
     /// id and value, what the host's parameters hold: a control being dragged keeps its
     /// position), the header's meter byte `meter` and, for the compressor, its gain byte `gr`.
@@ -281,7 +293,7 @@ impl FxView {
             self.panel.meters.insert(format!("{s}.meter"), meter);
         }
         self.panel.gr_byte = gr;
-        self.panel.held = None;
+        begin_input(&mut self.panel, ui);
         let now = ui.input(|i| i.time);
         // the section's pixels per panel pixel: a change of it is a resize in progress
         let shown = view.rect(0.0, 0.0, size.x, size.y);

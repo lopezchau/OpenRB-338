@@ -1615,8 +1615,8 @@ empty window instead of an abort. nice-plug has no hook of its own for this. (Th
 this, `tests/clap_gui.rs`, went with the CLAP format, task-278.)
 
 **The panel's commands** (`PluginPort`, orb-ui's `link::Port`): a control's message becomes its
-host parameter (`params::of_command`; `ParamSetter` begin, set, end), so the host records and
-saves it and the process side sends it to the engine (section 3); during the preview it goes
+host parameter (`params::of_command`, "Host gestures" below), so the host records and saves it
+and the process side sends it to the engine (section 3); during the preview it goes
 to the preview set instead (`set_preview_value`, no gesture, section 4.2); Play and Stop are
 `set_preview(true | false)`; a pattern button on the
 pattern its parameter already holds sends the message itself (`select_pattern`, section 6); a
@@ -1626,6 +1626,92 @@ dropped. The panel takes the engine's values again (the snapshot after the last 
 which shows host automation, notes' pattern choices and the Standard Mapping's changes) only
 8192 engine frames after its last command (`FOLLOW_FRAMES`, longer than a host buffer), since a
 parameter reaches the engine through the host's next `process`.
+
+**Host gestures** (task-384, `src/gesture.rs`; the instrument and the effect plugins). The
+report: a user on Cubase (Windows, VST3) recorded a knob's automation as a row of spikes between
+the knob and the old curve, and in Auto-Latch mode nothing at all, the automation staying at the
+default. Drawn automation played correctly. Two faults of the editor were found in the code and
+fixed. The user confirmed on 2026-12-22 that build 2026.1222.1700, with both fixes, works in
+Cubase in both modes, Touch and Auto-Latch, where the old build did not. **We have not run Cubase
+ourselves; that report is the only evidence.** The build predates a later change of the review
+(another parameter set in mid-drag no longer touches the held value). The fixes shipped together,
+so which one cured Auto-Latch was not isolated.
+
+1. *A drag was many gestures* [C, our code]: begin, set and end for every value. Now a drag of a
+   knob or fader is one: `beginEdit` at the press, `performEdit` for each value, `endEdit` at the
+   release; a control held still keeps it open, a press with no move gives an empty begin/end.
+   That Cubase went back to the old curve at each `endEdit` is [G]. REAPER does [C, measured
+   below].
+2. *The controller held the old value during the edit* [C, nice-plug 0.4.2]: while the host
+   processes, `raw_set_parameter_normalized` (`wrapper/vst3/context.rs`) calls `performEdit` and
+   leaves the parameter as it is until the host sends the change back through `process`;
+   `getParamNormalized` (`wrapper/vst3/wrapper.rs`) returns that old value, and
+   `setParamNormalized` answers `kResultOk` and ignores its value. Steinberg's own editor
+   binding does it the other way round [C]. It is VSTGUI, not in this repository: read
+   `vstgui/plugin-bindings/vst3editor.cpp` in the public github.com/steinbergmedia/vstgui (branch
+   `develop`, read 2026-12-22). Its `ParameterChangeListener::performEdit` calls `setParamNormalized` and then `performEdit` with
+   what `getParamNormalized` returns. (The VST 3 developer portal's page on parameters and
+   automation gives the order of begin, perform and end, and does not say what the controller
+   must hold.) That Cubase reads the value back when it latches, and that this was the cause of
+   the Auto-Latch problem, is [G]; the user's confirmation supports it and does not prove it.
+
+Measured in REAPER 7.86 (macOS arm64, 2026-12-22) with a throwaway bundle that is
+not committed, **so these numbers cannot be rerun from this repository**: the delay's parameters and editor app, fed a scripted drag of Feedback (press at 3 s, up for 1 s,
+held still for 2 s, release at 6 s) over an envelope flat at 0.2, the points read by ReaScript.
+In **Touch** the old code's value fell from 0.614 to 0.2 as soon as the pointer stopped, with the
+button still down (a user saw the same by hand); with the fix it stays at 0.614 to the release and
+then returns, as Touch does. In **Latch** both keep 0.614 to the stop: REAPER latches the value
+`performEdit` gives, so it says nothing about fault 2. (For a new bundle of the kind: a script on REAPER's command
+line must wait a few seconds before it plays; playback started at once stopped after 0.35 s.)
+
+The rules:
+
+- **One drag's gesture open at most, and it ends once**: at the release (also outside the window), when
+  the window loses the focus or the pointer leaves it for good, when the control is gone from
+  the layout, when the preview starts, when the editor closes or its frame panics (`Gestures`'s
+  `Drop`: nice-plug drops the window inside `IPlugView::removed`, with the plugin still there; on
+  macOS and Windows that is on the main thread, on X11 see the known limits). orb-ui says which control the user has hold of (`Panel::grabbed`,
+  `Port::grab`, which does nothing in the standalone app and on the web). After a lost focus the
+  gesture ends but the drag may go on, since a host may take the focus back at any time: the
+  next change opens one more gesture.
+- **Never nested for the same parameter.** A change of another parameter in mid-drag (a computer
+  key, a menu command, a song loaded) is a complete gesture of its own inside the open one, which
+  VST3 allows, its edits being per parameter; the drag's value stays held through it.
+- **Everything else is a complete begin/set/end**: switches, buttons, a song's values. A double
+  click's reset is inside the second click's gesture. None in the preview (section 4.2).
+- **In an open gesture every value goes to the host**, also one the parameter already holds:
+  it may hold the host's playback. Outside one, a value it holds is not sent.
+- **The parameter is written before `performEdit`** (`HostParam::write`), and again at each frame
+  of the drag and before `endEdit`, because the host may play its old curve into it at every
+  buffer. Between two frames of a drag the host can thus still read its own value.
+- **The process side plays the hand's value during a drag** (`gesture::Held`, one atomic word that
+  `OrbParams::values` and `FxParams::values` put over the parameter's own), whatever the host
+  plays or sends back, or if it sends nothing back. After the release it plays the parameter
+  again. Changes the host sends back after the `endEdit` are played as they come.
+
+Why the editor may write a parameter while the host processes, which nice-plug avoids: the value
+is a few atomics; the process side only reads it, when a process call or a part of one starts,
+and compares it with the last value it applied (`Core::apply`, `FxCore`), so a change arrives
+whoever wrote it and a value sent back equal does nothing; the parameters have no smoother and
+no value callback. nice-plug stores the plain and the normalized value separately, so two
+writers at one moment can leave them of two writes: `HostParam::write` checks both and repeats.
+
+Closing the window does drop the app, which is easy to misread, since nice-plug keeps the plugin's
+editor object alive: that object is our `OrbEditor` (or the effects' `FxEditor`), whose `open` makes
+a new `EguiEditor` for each window (`create_egui_editor`) and drops it on return. The window's
+`UserAppWrapper` then holds the last `Arc` of the app, and dropping the window drops
+`EditorApp` or `FxApp` and with it `Gestures`.
+
+Known limits. A host that answers `endEdit` during `IPlugView::removed` with a
+`setParamNormalized` of another value, while it does not process, would find nice-plug's window
+cell borrowed and abort (nice-plug 0.4.2 `inner.rs`, `execute`); read from the code, not seen. On
+Windows, a mouse capture taken away in mid-drag gives baseview no release: the gesture ends with
+the lost focus, but the knob follows the pointer until it leaves the window or the next click.
+On X11, baseview runs the window on a thread of its own, and dropping its handle joins that thread
+(baseview 0.4.2 `platform/x11/window_thread.rs`, `WindowThreadHandle`): all the calls of a drag
+come from the window's thread, and the closing `endEdit` too, while the main thread waits inside
+`removed`. A Linux host that handles `endEdit` by waiting for its main thread could hang on a close
+in mid-drag; read from the code, not seen and not tested.
 
 **The song in the editor.** `OrbParams::revision` counts loads, File > New and state restores;
 when it changes the editor shows the song anew from `OrbParams::view`: the patterns and a
@@ -1659,7 +1745,12 @@ asks nothing; a mod from the Mods menu goes into the state; the File menu opens 
 the corner asks for sizes of the rule, through the host's callbacks after the frame (a host
 that sizes the window inside its request finds the window's state free); a window
 1.5 times larger still hits the controls; the size rule of the host's resizing and the state's
-size. `tests/fonts.rs`: the plugin's normal build has egui's fonts. The real-host checks
+size; the host gestures (task-384: one per drag, each way it ends, switches and a double click,
+the host's playback in between; the effects' in `tests/fx_editor.rs`). `tests/edit_value.rs`
+runs the delay plugin and its editor app in nice-plug's VST3 wrapper with a stand-in window: an
+`IComponentHandler` reads `getParamNormalized` inside every call while the host processes and
+plays an old curve, to the release and to `IPlugView::removed` in mid-drag. `tests/fonts.rs`: the
+plugin's normal build has egui's fonts. The real-host checks
 (Reaper, VST3) are the user's (task-201's notes).
 
 ## 11. Gate Pattern Mode (task-218)
@@ -2284,8 +2375,8 @@ run from block 6 of the instrument's 256-block settle, `core::SETTLE_BLOCKS`), s
 ReBirth panel (orb-ui-art's skin, the section's rows of the layout cut out) over the panel's
 backdrop, with a menu bar whose Help menu has "About OpenRB-338 PCF..." (the instrument's About
 window naming the plugin) and, for the Compressor, an Options menu with Stereo Link (a checkbox
-with a tooltip). The controls are the instrument's (`controller::control_input`); a change is a
-host gesture on the plugin's parameter. The section's meter or gain-reduction LEDs show the
+with a tooltip). The controls are the instrument's (`controller::control_input`); a drag is one
+host gesture on the plugin's parameter (section 10, "Host gestures"). The section's meter or gain-reduction LEDs show the
 plugin's levels. `examples/fx_preview.rs` draws an editor headless to a PNG.
 
 **Resizing** (the user's request of 2026-12-02), as the instrument's (section 10): the host may

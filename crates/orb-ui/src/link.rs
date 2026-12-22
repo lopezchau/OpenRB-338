@@ -61,6 +61,11 @@ pub trait Port: Send {
     }
     /// Drops what the callback let go of.
     fn collect_garbage(&mut self);
+    /// The knob or fader the user has hold of, as the command its value sends (the value in it
+    /// means nothing), or `None`. Called each turn before the panel's commands and after them,
+    /// so a drag's commands are between its grab and its release. The plugin makes a drag one
+    /// host gesture of it (task-384); elsewhere it does nothing.
+    fn grab(&mut self, _control: Option<&Command>) {}
     /// Sends `c`, a whole pattern ([`Command::Pattern`]), for the engine to play without the
     /// song keeping it: the 303 pattern editor's randomizer overlay (task-379). A port that
     /// keeps the song's patterns itself (the plugin's state) leaves them as they are; elsewhere
@@ -1259,11 +1264,22 @@ impl Link {
     }
 
     fn set_messages(&mut self, id: &str, value: i32) -> Vec<Msg> {
+        if let Some((r, field)) = pattern_field(id) {
+            let (_, plen, _) = layout(r);
+            let p = self.row_pattern[r] as usize;
+            self.patterns[r][plen * p + field as usize] = value as u8;
+            self.pattern_rev = next_rev();
+        }
+        self.set_message(id, value).into_iter().collect()
+    }
+
+    /// The message that sets the control `id` to `value`; a lookup, nothing is changed.
+    fn set_message(&self, id: &str, value: i32) -> Option<Msg> {
         let global = |id: u8| {
-            vec![Msg::Global {
+            Some(Msg::Global {
                 id,
                 value: value as u32,
-            }]
+            })
         };
         match id {
             "transport.mode" => return global(0),
@@ -1287,44 +1303,26 @@ impl Link {
             } else {
                 147
             };
-            return vec![Msg::Device {
+            return Some(Msg::Device {
                 dev: Device::Mixer.id(),
                 sub,
                 data,
-            }];
+            });
         }
-        // the pattern section's Shuffle and Steps: the pattern header `{p, field, v}`
-        if let Some((sec, name)) = id.split_once('.')
-            && let Some(r) = sec
-                .strip_prefix("pattern")
-                .and_then(|n| n.parse::<usize>().ok())
-                .and_then(|n| n.checked_sub(1))
-                .filter(|&r| r < 4)
-            && let Some(field) = match name {
-                "shuffle" => Some(0u8),
-                "steps" => Some(1),
-                _ => None,
-            }
-        {
-            let p = self.row_pattern[r];
-            let (_, plen, _) = layout(r);
-            self.patterns[r][plen * p as usize + field as usize] = value as u8;
-            self.pattern_rev = next_rev();
+        if let Some((r, field)) = pattern_field(id) {
             let d = ROW_DEVICES[r];
-            return vec![Msg::Device {
+            return Some(Msg::Device {
                 dev: d.id(),
                 sub: header_sub(d),
-                data: vec![p, field, value as u8],
-            }];
+                data: vec![self.row_pattern[r], field, value as u8],
+            });
         }
-        if let Some(&(d, c)) = self.controls.get(id) {
-            return vec![Msg::Device {
-                dev: d.id(),
-                sub: param_sub(d).unwrap(),
-                data: vec![c, value as u8],
-            }];
-        }
-        vec![]
+        let &(d, c) = self.controls.get(id)?;
+        Some(Msg::Device {
+            dev: d.id(),
+            sub: param_sub(d).unwrap(),
+            data: vec![c, value as u8],
+        })
     }
 
     /// The player's command for a message.
@@ -1405,6 +1403,7 @@ impl Link {
 
     /// Sends the panel's pending events to the player.
     pub fn forward(&mut self, panel: &mut Panel) {
+        self.grab(panel);
         let events = std::mem::take(&mut panel.events);
         if events.is_empty() && self.backlog.is_empty() {
             return;
@@ -1431,6 +1430,15 @@ impl Link {
             }
         }
         self.flush_marked();
+    }
+
+    /// Tells the port which control the user has hold of ([`Port::grab`]).
+    fn grab(&mut self, panel: &Panel) {
+        let control = panel
+            .grabbed
+            .as_deref()
+            .and_then(|id| Self::command(&self.set_message(id, 0)?));
+        self.player.grab(control.as_ref());
     }
 
     /// Queues the player's command for `m` behind the backlog and logs `m`.
@@ -1621,6 +1629,8 @@ impl Link {
         if !self.backlog.is_empty() {
             self.flush_marked();
         }
+        panel.let_go();
+        self.grab(panel);
         self.player.collect_garbage();
         // a song the player made current by itself (a waiting song started, a plugin's engine
         // rebuilt) holds its own patterns
@@ -1630,6 +1640,20 @@ impl Link {
         }
         self.follow(panel);
     }
+}
+
+/// The pattern section's Shuffle and Steps, by control id: the row and the field of the pattern
+/// header `{p, field, v}`.
+fn pattern_field(id: &str) -> Option<(usize, u8)> {
+    let (sec, name) = id.split_once('.')?;
+    let row = sec.strip_prefix("pattern")?.parse::<usize>().ok()?;
+    let row = row.checked_sub(1).filter(|&r| r < 4)?;
+    let field = match name {
+        "shuffle" => 0,
+        "steps" => 1,
+        _ => return None,
+    };
+    Some((row, field))
 }
 
 #[cfg(test)]

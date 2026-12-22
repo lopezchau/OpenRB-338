@@ -129,3 +129,19 @@ pub fn test_mod() -> Vec<u8> {
 pub fn peak(x: &[f32]) -> f32 {
     x.iter().fold(0.0, |m, v| m.max(v.abs()))
 }
+
+/// The center of the control `id` of an effect plugin's section `view` in a window of `size`.
+pub fn fx_center(view: &orb_ui::fx_view::FxView, size: egui::Vec2, id: &str) -> egui::Pos2 {
+    let section = id.split('.').next().unwrap();
+    let table = orb_ui::fx_view::section_table(orb_ui::layout::LAYOUT_TSV, section).unwrap();
+    let row = table.lines().find(|l| l.split('\t').next() == Some(id));
+    let row = row.unwrap_or_else(|| panic!("no control {id}"));
+    let n: Vec<f32> = row
+        .split('\t')
+        .skip(4)
+        .take(4)
+        .map(|x| x.parse().unwrap())
+        .collect();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    view.view(window, 1.0).rect(n[0], n[1], n[2], n[3]).center()
+}

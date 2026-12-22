@@ -22,7 +22,8 @@ use orb_plugin::editor::{
     self, DEFAULT_SIZE, HostRoute, OrbEditor, adjust_logical, editor_app, editor_app_routed,
     editor_app_with,
 };
-use orb_plugin::instance::{self, Kit, Mode, OrbParams};
+use orb_plugin::gesture::Gestures;
+use orb_plugin::instance::{self, HostParam, Kit, Mode, OrbParams};
 use orb_ui::app::App;
 use orb_ui::drum_editor::{DrumAct, Machine};
 use orb_ui::embed::{
@@ -37,10 +38,25 @@ use orb_ui::settings::Settings;
 
 use common::{song_bytes, test_mod};
 
-/// A host that applies a parameter change at once and counts the gestures.
+/// A host that applies a parameter change at once, counts the gestures and logs its calls. At a
+/// set and at the end of a gesture the parameter must hold the user's value already.
 #[derive(Default)]
 struct Host {
     gestures: Mutex<u32>,
+    calls: Mutex<Vec<Call>>,
+}
+
+/// A host call: the parameter's name, and a set's normalized value.
+#[derive(Clone, Debug, PartialEq)]
+enum Call {
+    Begin(String),
+    Set(String, f32),
+    End(String),
+}
+
+/// What the host reads from the parameter (`getParamNormalized`).
+fn read(param: ParamPtr) -> f32 {
+    unsafe { param.modulated_normalized_value() }
 }
 
 impl GuiContextInner for Host {
@@ -48,15 +64,28 @@ impl GuiContextInner for Host {
         PluginApi::Vst3
     }
 
-    unsafe fn raw_begin_set_parameter(&self, _param: ParamPtr) {
+    unsafe fn raw_begin_set_parameter(&self, param: ParamPtr) {
         *self.gestures.lock().unwrap() += 1;
+        let name = unsafe { param.name() }.to_string();
+        self.calls.lock().unwrap().push(Call::Begin(name));
     }
 
     unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
+        let held = read(param);
+        assert!((held - normalized).abs() < 1e-5, "{held} at {normalized}");
+        let name = unsafe { param.name() }.to_string();
+        self.calls.lock().unwrap().push(Call::Set(name, normalized));
         unsafe { param._internal_set_normalized_value(normalized) };
     }
 
-    unsafe fn raw_end_set_parameter(&self, _param: ParamPtr) {}
+    unsafe fn raw_end_set_parameter(&self, param: ParamPtr) {
+        let mut calls = self.calls.lock().unwrap();
+        if let Some(Call::Set(_, last)) = calls.last() {
+            let held = read(param);
+            assert!((held - last).abs() < 1e-5, "{held} at the end of {last}");
+        }
+        calls.push(Call::End(unsafe { param.name() }.to_string()));
+    }
 
     fn get_state(&self) -> PluginState {
         unimplemented!()
@@ -1948,7 +1977,9 @@ fn the_format_follows_the_wrappers_plugin_api() {
         (PluginApi::Standalone, None),
     ] {
         let gui = GuiContext::new(Arc::new(ApiHost(api)));
-        let e = editor::EditorEmbed::new(Arc::new(OrbParams::new()), gui);
+        let params = Arc::new(OrbParams::new());
+        let gestures = Arc::new(Gestures::new(params.clone(), gui.clone()));
+        let e = editor::EditorEmbed::new(params, gui, gestures);
         assert_eq!(Embed::format(&e), want, "{api:?}");
     }
 }
@@ -1967,4 +1998,331 @@ fn the_about_window_has_a_copy_version_button() {
     assert!(h.copied.is_empty());
     h.click(r.center());
     assert_eq!(h.copied, vec![orb_ui::about::VERSION.to_string()]);
+}
+
+// ---- task-384: a drag is one host gesture -------------------------------------------------
+
+/// The host calls since the last look.
+fn calls(h: &Harness) -> Vec<Call> {
+    std::mem::take(&mut *h.host.calls.lock().unwrap())
+}
+
+/// The host name of the parameter `id`.
+fn name(h: &Harness, id: &str) -> String {
+    match h.params.param(id).unwrap() {
+        HostParam::Stepped(p) => p.name().to_string(),
+        HostParam::Continuous(p, _) => p.name().to_string(),
+    }
+}
+
+/// Checks that `c` is one gesture of the parameter `name`; its values (0..=127).
+fn one_gesture(c: &[Call], name: &str) -> Vec<i32> {
+    let n = c.len();
+    assert!(n >= 2, "{c:?}");
+    assert_eq!(c[0], Call::Begin(name.into()), "{c:?}");
+    assert_eq!(c[n - 1], Call::End(name.into()), "{c:?}");
+    c[1..n - 1]
+        .iter()
+        .map(|c| match c {
+            Call::Set(p, v) if p == name => (v * 127.0).round() as i32,
+            _ => panic!("{c:?} inside the gesture of {name}"),
+        })
+        .collect()
+}
+
+/// Checks that every gesture is balanced and none is inside another; how many there are.
+fn balanced(c: &[Call]) -> usize {
+    let mut open: Option<&String> = None;
+    let mut n = 0;
+    for x in c {
+        match x {
+            Call::Begin(p) => {
+                assert_eq!(open.replace(p), None, "nested: {c:?}");
+                n += 1;
+            }
+            Call::Set(p, _) => assert_eq!(open, Some(p), "outside: {c:?}"),
+            Call::End(p) => assert_eq!(open.take(), Some(p), "{c:?}"),
+        }
+    }
+    assert_eq!(open, None, "never ended: {c:?}");
+    n
+}
+
+const CUTOFF: &str = "tb303_1.cutoff";
+
+/// Presses the control `id` at its center; where.
+fn press(h: &mut Harness, id: &str) -> Pos2 {
+    let c = Harness::center(id);
+    h.move_to(c);
+    h.button(true);
+    c
+}
+
+/// The value the panel shows for the knob or fader `id`.
+fn shown(h: &Harness, id: &str) -> i32 {
+    if id.ends_with(".fader") {
+        orb_ui::behavior::fader_send(h.app.panel.fader(id))
+    } else {
+        orb_ui::behavior::knob_send(h.app.panel.knob(id))
+    }
+}
+
+#[test]
+fn a_drag_is_one_gesture_with_its_values_in_order() {
+    for (control, id) in [(CUTOFF, "d1c3"), ("master.fader", "d0c0")] {
+        let mut h = Harness::new(with("303_accent0"));
+        let name = name(&h, id);
+        let mut want = vec![shown(&h, control)];
+        calls(&h);
+        let c = press(&mut h, control);
+        want.push(shown(&h, control));
+        // (down: the master fader is near its top)
+        for k in 1..=8 {
+            h.move_to(c + Vec2::new(0.0, 2.0 * k as f32));
+            want.push(shown(&h, control));
+            h.process(&[]);
+        }
+        want.dedup();
+        // held still: the gesture stays open
+        for _ in 0..100 {
+            h.process(&[]);
+            h.frame(vec![]);
+        }
+        let held = calls(&h);
+        let ends = held.iter().any(|c| matches!(c, Call::End(_)));
+        assert!(!ends, "{control}: {held:?}");
+        h.button(false);
+        let end = calls(&h);
+        assert_eq!(end, [Call::End(name.clone())], "{control}");
+        h.frame(vec![]);
+        assert_eq!(calls(&h), [], "{control}");
+        let sent = one_gesture(&[held, end].concat(), &name);
+        assert!(sent.len() >= 5, "{control}: {sent:?}");
+        // every value shown in order, the last at the end (a press may jump the fader and
+        // drag it in the same frame)
+        let all = want[1..].iter().all(|v| sent.contains(v));
+        assert!(all, "{control}: {sent:?}, shown {want:?}");
+        assert_eq!(sent.last(), want.last(), "{control}");
+        assert!(sent[1..].is_sorted_by(|a, b| a > b), "{control}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_press_without_a_move_is_a_balanced_gesture() {
+    let mut h = Harness::new(with("303_accent0"));
+    calls(&h);
+    press(&mut h, CUTOFF);
+    h.button(false);
+    let n = name(&h, "d1c3");
+    assert_eq!(one_gesture(&calls(&h), &n), [0i32; 0]);
+}
+
+#[test]
+fn the_open_gesture_ends_once_however_the_drag_ends() {
+    let drag = || {
+        let mut h = Harness::new(with("303_accent0"));
+        calls(&h);
+        let c = press(&mut h, CUTOFF);
+        h.move_to(c - Vec2::new(0.0, 8.0));
+        let n = name(&h, "d1c3");
+        (h, c, n)
+    };
+    // released outside the window
+    let (mut h, _, n) = drag();
+    h.move_to(Pos2::new(-50.0, -80.0));
+    h.button(false);
+    h.frame(vec![]);
+    one_gesture(&calls(&h), &n);
+    // the pointer leaves the window and its release is never seen
+    let (mut h, _, n) = drag();
+    h.frame(vec![Event::PointerGone]);
+    h.frame(vec![]);
+    one_gesture(&calls(&h), &n);
+    // the focus is lost, and the release comes later
+    let (mut h, c, n) = drag();
+    h.frame(vec![Event::WindowFocused(false)]);
+    one_gesture(&calls(&h), &n);
+    h.frame(vec![]);
+    h.button(false);
+    assert_eq!(calls(&h), []);
+    // the focus is lost (a host takes it back) but the drag goes on: one more gesture
+    h.move_to(c);
+    h.button(true);
+    h.frame(vec![Event::WindowFocused(false)]);
+    one_gesture(&calls(&h), &n);
+    for k in 1..=5 {
+        h.move_to(c - Vec2::new(0.0, 4.0 * k as f32));
+    }
+    h.button(false);
+    assert!(one_gesture(&calls(&h), &n).len() >= 4);
+    // the editor closes: the panel is dropped, and the parameter is the host's again
+    let (h, _, n) = drag();
+    let (host, params) = (h.host.clone(), h.params.clone());
+    drop(h);
+    one_gesture(&host.calls.lock().unwrap(), &n);
+    let i = params.ids().iter().position(|x| x == "d1c3").unwrap();
+    common::set(&params, "d1c3", 7);
+    assert_eq!(params.values()[i], 7);
+    // the preview starts: the rest of the drag is the preview set's
+    let (mut h, c, n) = drag();
+    h.app.panel.press("transport.play", 0.0);
+    h.move_to(c - Vec2::new(0.0, 16.0));
+    assert!(h.params.previewing());
+    for k in 5..=8 {
+        h.move_to(c - Vec2::new(0.0, 4.0 * k as f32));
+    }
+    h.button(false);
+    one_gesture(&calls(&h), &n);
+    assert!(h.params.preview_values().unwrap()[i] > h.value("d1c3"));
+}
+
+/// A state restored, a mod and a song loaded in mid-drag make the panel anew: every gesture
+/// stays balanced. (The plugin's editor has one skin; a control that goes away from the layout
+/// is `orb-ui`'s `a_grabbed_control_is_let_go_of_when_it_goes_away`.)
+#[test]
+fn a_panel_made_anew_in_mid_drag_leaves_balanced_gestures() {
+    let dir = tempfile::tempdir().unwrap();
+    let (song, kit) = (dir.path().join("s.rbs"), dir.path().join("k.rbm"));
+    std::fs::write(&song, song_bytes("303_accent127")).unwrap();
+    std::fs::write(&kit, test_mod()).unwrap();
+    for what in ["song", "mod", "state"] {
+        let mut h = Harness::new(with("303_accent0"));
+        calls(&h);
+        let c = press(&mut h, CUTOFF);
+        h.move_to(c - Vec2::new(0.0, 8.0));
+        match what {
+            // the song sets the dragged parameter too, inside its open gesture
+            "song" => h.app.open_song(&song),
+            "mod" => h.app.use_kit(UiKit::Mod(kit.clone())),
+            _ => {
+                let state = h.params.serialize_fields();
+                h.params.deserialize_fields(&state);
+            }
+        }
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        h.button(false);
+        h.frame(vec![]);
+        let c = calls(&h);
+        if what == "song" {
+            // the other parameters' gestures are complete, beside the drag's open one
+            let mine = name(&h, "d1c3");
+            let is = |c: &&Call| match c {
+                Call::Begin(p) | Call::Set(p, _) | Call::End(p) => *p == mine,
+            };
+            let (own, rest): (Vec<_>, Vec<_>) = c.into_iter().partition(|c| is(&c));
+            assert!(balanced(&own) >= 1);
+            assert!(balanced(&rest) >= 1);
+        } else {
+            assert!(balanced(&c) >= 1, "{what}");
+        }
+        // nothing is held any more: the parameter is the host's
+        common::set(&h.params, "d1c3", 7);
+        let i = h.params.ids().iter().position(|x| x == "d1c3").unwrap();
+        assert_eq!(h.params.values()[i], 7, "{what}");
+    }
+}
+
+/// Another parameter set in mid-drag (a computer key, a menu command): a complete gesture of
+/// its own inside the drag's, whose value stays held over the host's playback.
+#[test]
+fn another_parameter_in_mid_drag_is_a_gesture_inside_the_drags() {
+    let mut h = Harness::new(with("303_accent0"));
+    let i = h.params.ids().iter().position(|x| x == "d1c3").unwrap();
+    let mine = name(&h, "d1c3");
+    calls(&h);
+    let c = press(&mut h, CUTOFF);
+    h.move_to(c - Vec2::new(0.0, 8.0));
+    let v = shown(&h, CUTOFF);
+    h.app.panel.press("pattern1.pattern3", 0.0);
+    h.frame(vec![]);
+    common::set(&h.params, "d1c3", 3);
+    assert_ne!(v, 3);
+    assert_eq!(h.params.values()[i], v, "still the hand's");
+    h.move_to(c - Vec2::new(0.0, 16.0));
+    let last = shown(&h, CUTOFF);
+    h.button(false);
+    let c = calls(&h);
+    assert_eq!(c.first(), Some(&Call::Begin(mine.clone())), "{c:?}");
+    assert_eq!(c.last(), Some(&Call::End(mine.clone())), "{c:?}");
+    let is = |c: &Call| match c {
+        Call::Begin(p) | Call::Set(p, _) | Call::End(p) => *p == mine,
+    };
+    let (own, rest): (Vec<_>, Vec<_>) = c.into_iter().partition(is);
+    assert_eq!(one_gesture(&own, &mine).last(), Some(&last));
+    assert_eq!((balanced(&rest), rest.len()), (1, 3), "{rest:?}");
+    assert_eq!(h.value("d1c3"), last);
+}
+
+#[test]
+fn switches_buttons_and_a_double_click_are_balanced_gestures() {
+    let mut h = Harness::new(with("303_accent0"));
+    for control in ["mixer1.mute", "pattern1.pattern3", "delay.steps_up"] {
+        calls(&h);
+        h.click(Harness::center(control));
+        let c = calls(&h);
+        assert_eq!(balanced(&c), 1, "{control}: {c:?}");
+        assert_eq!(c.len(), 3, "{control}: {c:?}");
+    }
+    // a double click: the knob off its default, then two clicks; the reset is in the second's
+    // gesture
+    let c = press(&mut h, CUTOFF);
+    h.move_to(c - Vec2::new(0.0, 20.0));
+    h.button(false);
+    for _ in 0..60 {
+        h.frame(vec![]);
+    }
+    calls(&h);
+    h.move_to(c);
+    for _ in 0..2 {
+        h.button(true);
+        h.button(false);
+    }
+    let c = calls(&h);
+    let n = name(&h, "d1c3");
+    assert_eq!(balanced(&c), 2, "{c:?}");
+    assert_eq!(one_gesture(&c[..2], &n), [0i32; 0]);
+    let reset = h.app.link.as_ref().unwrap().knob_default(CUTOFF);
+    assert_eq!(one_gesture(&c[2..], &n), [i32::from(reset.unwrap())]);
+}
+
+/// The host plays its old curve back during the drag: a value the parameter already holds from
+/// the host is still sent, the knob stays with the hand, the engine plays the hand's value,
+/// and the parameter ends at it ([`Host`] checks that at each set and at the end).
+#[test]
+fn host_values_in_a_drag_neither_swallow_a_value_nor_move_the_knob() {
+    let run = |plays: bool| {
+        let mut h = Harness::new(with("303_accent0"));
+        let i = h.params.ids().iter().position(|x| x == "d1c3").unwrap();
+        calls(&h);
+        let c = press(&mut h, CUTOFF);
+        let mut moved = Vec::new();
+        for k in 1..=10 {
+            let next = shown(&h, CUTOFF) + 1;
+            h.move_to(c - Vec2::new(0.0, k as f32));
+            let v = shown(&h, CUTOFF);
+            moved.push(h.app.panel.knob(CUTOFF));
+            if plays {
+                // the value the drag comes to next or one far away, with enough buffers for
+                // the panel to follow the engine
+                common::set(&h.params, "d1c3", if k % 2 == 0 { 3 } else { next });
+                assert_eq!(h.params.values()[i], v, "the process side plays the hand's");
+                h.settle();
+                h.frame(vec![]);
+                assert_eq!(h.value("d1c3"), v, "written again at the next frame");
+                common::set(&h.params, "d1c3", 3);
+            }
+        }
+        h.button(false);
+        let last = h.value("d1c3");
+        // after the release the host's automation is heard again
+        common::set(&h.params, "d1c3", 3);
+        assert_eq!(h.params.values()[i], 3);
+        (one_gesture(&calls(&h), &name(&h, "d1c3")), moved, last)
+    };
+    let (quiet, played) = (run(false), run(true));
+    assert!(quiet.0.len() >= 8, "{quiet:?}");
+    assert_eq!(quiet.0.last(), Some(&quiet.2));
+    assert_eq!(played, quiet);
 }

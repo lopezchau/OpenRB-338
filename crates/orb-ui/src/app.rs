@@ -1772,7 +1772,7 @@ impl App {
         self.track_resize(ui.ctx(), view.scale * ppp, now);
         // the desk and the panel's shadows, around any skin
         crate::backdrop::paint(ui, avail, &view, layout.size);
-        self.panel.held = None;
+        crate::controller::begin_input(&mut self.panel, ui);
 
         // While the file browser, the prompt or the error box is open the panel takes no keys
         // and no clicks of its own.

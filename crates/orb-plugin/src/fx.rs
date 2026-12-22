@@ -237,6 +237,8 @@ pub struct FxParams {
     /// The editor's size the user or the host last gave it, saved in the state: `w << 32 | h`,
     /// 0 for none (an atomic, so that this file holds no lock; the process side never reads it).
     editor_size: AtomicU64,
+    /// The value of the drag going on in the editor.
+    pub(crate) held: crate::gesture::Held,
 }
 
 impl FxParams {
@@ -251,6 +253,7 @@ impl FxParams {
             params,
             shared: Arc::default(),
             editor_size: AtomicU64::new(0),
+            held: Default::default(),
         }
     }
 
@@ -277,12 +280,14 @@ impl FxParams {
         Some(&self.params[i])
     }
 
-    /// The parameters' integer values (atomics only).
+    /// The parameters' integer values (atomics only); the one the user drags at the drag's
+    /// value ([`crate::gesture::Held`]).
     pub fn values(&self) -> [i32; MAX_PARAMS] {
         let mut v = [0; MAX_PARAMS];
         for (x, p) in v.iter_mut().zip(&self.params) {
             *x = p.value();
         }
+        self.held.apply(&mut v);
         v
     }
 }

@@ -2,6 +2,8 @@
 //! sizes, the resize grip, the size kept in the state and the compressor's Options > Stereo
 //! Link (task-356).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -22,21 +24,35 @@ const EFFECTS: [Effect; 4] = [
 #[derive(Default)]
 struct Host {
     sets: Mutex<Vec<String>>,
+    /// Every call: begin, set or end, and the parameter's name.
+    calls: Mutex<Vec<String>>,
+}
+
+impl Host {
+    fn call(&self, what: &str, param: ParamPtr) {
+        let name = unsafe { param.name() }.to_string();
+        self.calls.lock().unwrap().push(format!("{what} {name}"));
+    }
 }
 
 impl GuiContextInner for Host {
     fn plugin_api(&self) -> PluginApi {
         PluginApi::Vst3
     }
-    unsafe fn raw_begin_set_parameter(&self, _param: ParamPtr) {}
+    unsafe fn raw_begin_set_parameter(&self, param: ParamPtr) {
+        self.call("begin", param);
+    }
     unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
         self.sets
             .lock()
             .unwrap()
             .push(format!("{} {normalized}", unsafe { param.name() }));
+        self.call("set", param);
         unsafe { param._internal_set_normalized_value(normalized) };
     }
-    unsafe fn raw_end_set_parameter(&self, _param: ParamPtr) {}
+    unsafe fn raw_end_set_parameter(&self, param: ParamPtr) {
+        self.call("end", param);
+    }
     fn get_state(&self) -> PluginState {
         unimplemented!()
     }
@@ -300,4 +316,101 @@ fn the_section_fits_any_window() {
             assert!(fit_w || fit_h, "{e:?} at {w}x{h}: {r:?} in {area:?}");
         }
     }
+}
+
+fn button(p: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+/// Checks that `calls` are one gesture; how many values it has.
+fn one_gesture(calls: &[String]) -> usize {
+    let n = calls.len();
+    assert!(n >= 2, "{calls:?}");
+    let p = calls[0].strip_prefix("begin ").expect("a begin");
+    assert_eq!(calls[n - 1], format!("end {p}"), "{calls:?}");
+    let set = format!("set {p}");
+    assert!(calls[1..n - 1].iter().all(|c| *c == set), "{calls:?}");
+    n - 2
+}
+
+/// task-384: a knob's and a fader's drag is one host gesture, also held still; it ends once at
+/// the release, the focus lost, the About window over the section (its controls take no input)
+/// or the editor closed. A switch and a double click are balanced. (The values and the host's
+/// playback: `tests/edit_value.rs`.)
+#[test]
+fn a_drag_is_one_gesture() {
+    let calls = |hs: &Harness| std::mem::take(&mut *hs.host.calls.lock().unwrap());
+    for (e, id) in [
+        (Effect::Delay, "delay.feedback"),
+        (Effect::Pcf, "pcf.freq"),
+        (Effect::Compressor, "comp.ratio"),
+    ] {
+        let (w, h) = size(e);
+        let start = || {
+            let mut hs = Harness::new(e, Vec2::new(w as f32, h as f32));
+            let c = common::fx_center(hs.app.view().unwrap(), hs.size, id);
+            hs.frame(vec![egui::Event::PointerMoved(c)]);
+            hs.frame(vec![button(c, true)]);
+            for k in 1..=6 {
+                let p = c - Vec2::new(0.0, 6.0 * k as f32);
+                hs.frame(vec![egui::Event::PointerMoved(p)]);
+            }
+            for _ in 0..50 {
+                hs.frame(Vec::new());
+            }
+            (hs, c - Vec2::new(0.0, 36.0))
+        };
+        let (mut hs, p) = start();
+        hs.frame(vec![button(p, false)]);
+        hs.frame(Vec::new());
+        assert!(one_gesture(&calls(&hs)) >= 5, "{id}");
+        // a press without a move
+        for _ in 0..30 {
+            hs.frame(Vec::new());
+        }
+        let c = common::fx_center(hs.app.view().unwrap(), hs.size, id);
+        hs.click(c);
+        one_gesture(&calls(&hs));
+        let (mut hs, _) = start();
+        hs.frame(vec![egui::Event::WindowFocused(false)]);
+        hs.frame(Vec::new());
+        one_gesture(&calls(&hs));
+        let (mut hs, _) = start();
+        hs.app.show_about();
+        hs.frame(Vec::new());
+        hs.frame(Vec::new());
+        one_gesture(&calls(&hs));
+        let (hs, _) = start();
+        let host = hs.host.clone();
+        drop(hs);
+        one_gesture(&host.calls.lock().unwrap());
+    }
+    let (w, h) = size(Effect::Delay);
+    let mut hs = Harness::new(Effect::Delay, Vec2::new(w as f32, h as f32));
+    let center = |hs: &Harness, id| common::fx_center(hs.app.view().unwrap(), hs.size, id);
+    for id in ["delay.triplet", "delay.on"] {
+        let c = center(&hs, id);
+        hs.click(c);
+        assert_eq!(one_gesture(&calls(&hs)), 1, "{id}");
+    }
+    // a double click on a knob off its default: two gestures, the reset in the second
+    let c = center(&hs, "delay.feedback");
+    hs.frame(vec![egui::Event::PointerMoved(c), button(c, true)]);
+    let up = c - Vec2::new(0.0, 30.0);
+    hs.frame(vec![egui::Event::PointerMoved(up)]);
+    hs.frame(vec![button(up, false)]);
+    for _ in 0..30 {
+        hs.frame(Vec::new());
+    }
+    calls(&hs);
+    hs.click(c);
+    hs.click(c);
+    let c = calls(&hs);
+    assert_eq!(one_gesture(&c[..2]), 0);
+    assert_eq!(one_gesture(&c[2..]), 1);
 }

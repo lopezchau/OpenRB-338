@@ -43,7 +43,8 @@ use orb_ui::settings::Settings;
 
 use crate::clip;
 use crate::drag::{self, Pending};
-use crate::instance::{self, HostParam, Kit, Mode, OrbParams, ROWS};
+use crate::gesture::Gestures;
+use crate::instance::{self, Kit, Mode, OrbParams, ROWS};
 use crate::params::{self, SPECS, Target};
 use crate::plugin_log;
 
@@ -563,13 +564,14 @@ pub fn editor_app_with(
     route: Option<HostRoute>,
     drag: Option<Pending>,
 ) -> App {
-    let port = PluginPort::new(params.clone(), gui.clone());
+    let gestures = Arc::new(Gestures::new(params.clone(), gui.clone()));
+    let port = PluginPort::new(params.clone(), gestures.clone());
     let link = Link::with_port(
         Box::new(port),
         instance::tables(),
         Some(rbm::standard::builtin_samples()),
     );
-    let mut embed = EditorEmbed::new(params, gui);
+    let mut embed = EditorEmbed::new(params, gui, gestures);
     embed.route = route;
     embed.drag = drag;
     App::embedded(Box::new(embed), link, settings)
@@ -1034,41 +1036,20 @@ fn post(_id: u64) -> bool {
     false
 }
 
-/// Sets parameter `i` of [`SPECS`] to `v` through the host, as one gesture (a continuous
-/// parameter to the float of the integer, task-275); nothing when it holds `v` (rounded).
-fn set_param(params: &OrbParams, gui: &GuiContext, i: usize, v: i32) {
-    let p = params.param_at(i);
-    if p.value() == v {
-        return;
-    }
-    let s = gui.param_setter();
-    match p {
-        HostParam::Stepped(p) => {
-            s.begin_set_parameter(p);
-            s.set_parameter(p, v);
-            s.end_set_parameter(p);
-        }
-        HostParam::Continuous(p, _) => {
-            s.begin_set_parameter(p);
-            s.set_parameter(p, v as f32);
-            s.end_set_parameter(p);
-        }
-    }
-}
-
 /// The panel's player in the plugin.
 pub struct PluginPort {
     params: Arc<OrbParams>,
-    gui: GuiContext,
+    /// The host gestures, shared with the [`EditorEmbed`].
+    gestures: Arc<Gestures<OrbParams>>,
     snapshot: Snapshot,
     tracks: Tracks,
 }
 
 impl PluginPort {
-    pub fn new(params: Arc<OrbParams>, gui: GuiContext) -> Self {
+    pub fn new(params: Arc<OrbParams>, gestures: Arc<Gestures<OrbParams>>) -> Self {
         PluginPort {
             params,
-            gui,
+            gestures,
             snapshot: Snapshot::default(),
             tracks: Tracks::default(),
         }
@@ -1082,6 +1063,8 @@ impl Port for PluginPort {
         let _ = match c {
             // orb's Play/Stop enter and leave the preview (task-217)
             Command::Play => {
+                // no host gesture in the preview: one open in mid-drag ends
+                self.gestures.hold(None);
                 p.set_preview(true);
                 Ok(())
             }
@@ -1108,7 +1091,7 @@ impl Port for PluginPort {
                     {
                         p.select_pattern(row, v as u8)
                     } else {
-                        set_param(p, &self.gui, i, v);
+                        self.gestures.set(i, v);
                         Ok(())
                     }
                 }
@@ -1117,6 +1100,16 @@ impl Port for PluginPort {
             },
         };
         Ok(())
+    }
+
+    /// A held knob or fader is one host gesture from its press to its release (task-384); none
+    /// in the preview, whose controls are not the host's.
+    fn grab(&mut self, control: Option<&Command>) {
+        let i = control
+            .filter(|_| !self.params.previewing())
+            .and_then(params::of_command)
+            .map(|(i, _)| i);
+        self.gestures.hold(i);
     }
 
     /// The randomizer's overlay (task-379) goes to the engine only: the state keeps the
@@ -1189,6 +1182,7 @@ fn mod_files() -> std::sync::MutexGuard<'static, BTreeMap<String, PathBuf>> {
 pub struct EditorEmbed {
     params: Arc<OrbParams>,
     gui: GuiContext,
+    gestures: Arc<Gestures<OrbParams>>,
     /// The parameter values of the last load, until the panel has shown them (the host may
     /// apply the editor's changes later).
     pending: Option<Vec<(String, i32)>>,
@@ -1199,10 +1193,15 @@ pub struct EditorEmbed {
 }
 
 impl EditorEmbed {
-    pub fn new(params: Arc<OrbParams>, gui: GuiContext) -> Self {
+    pub fn new(
+        params: Arc<OrbParams>,
+        gui: GuiContext,
+        gestures: Arc<Gestures<OrbParams>>,
+    ) -> Self {
         EditorEmbed {
             params,
             gui,
+            gestures,
             pending: None,
             route: None,
             drag: None,
@@ -1309,7 +1308,7 @@ impl Embed for EditorEmbed {
         };
         for (id, v) in &changes {
             if let Some(i) = self.params.ids().iter().position(|x| x == id) {
-                set_param(&self.params, &self.gui, i, *v);
+                self.gestures.set(i, *v);
             }
         }
         self.pending = Some(changes);

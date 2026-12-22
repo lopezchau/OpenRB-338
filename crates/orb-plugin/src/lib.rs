@@ -23,6 +23,7 @@ pub mod drag;
 pub mod editor;
 pub mod fx;
 pub mod fx_editor;
+pub mod gesture;
 pub mod instance;
 pub mod params;
 pub mod plugin_log;

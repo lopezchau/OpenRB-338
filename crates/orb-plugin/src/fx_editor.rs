@@ -1,9 +1,9 @@
 //! An effect plugin's editor (task-351, `docs/plugin.md` section 14.1): orb-ui's
 //! [`orb_ui::fx_view::FxView`], the effect's section of the panel under a menu bar (Help,
 //! About; the compressor's Options, Stereo Link), through nice-plug's egui adapter as the
-//! instrument's editor. A control the user moves sets its host parameter (one gesture), so the
-//! host records and saves it; the section shows the parameters' values and the process side's
-//! meter.
+//! instrument's editor. A control the user moves sets its host parameter (a drag is one gesture,
+//! [`crate::gesture`]), so the host records and saves it; the section shows the parameters' values
+//! and the process side's meter.
 //!
 //! The window is resizable as the instrument's (the user's request of 2026-12-02): any size of
 //! at least the effect's minimum ([`min_size`]), the section letterboxed in it, a grip on the
@@ -27,7 +27,7 @@ use orb_ui::fx_view::FxView;
 
 use crate::editor::{HostRoute, OrbHandle, RepaintClock, guard};
 use crate::fx::{Effect, FxParams};
-use crate::instance::HostParam;
+use crate::gesture::Gestures;
 use crate::params;
 
 /// The section's scale in the editor's default size.
@@ -202,31 +202,11 @@ pub struct FxApp {
     params: Arc<FxParams>,
     notifier: RepaintNotifier,
     clock: Option<RepaintClock>,
-    gui: Option<GuiContext>,
+    gestures: Option<Gestures<FxParams>>,
     view: Option<FxView>,
     /// The way to the host's resize request (`None`: the window resizes itself).
     route: Option<HostRoute>,
     scale: Option<Arc<Mutex<f64>>>,
-}
-
-/// Sets the parameter `p` to `v` through the host, as one gesture; nothing when it holds `v`.
-fn set_param(gui: &GuiContext, p: &HostParam, v: i32) {
-    if p.value() == v {
-        return;
-    }
-    let s = gui.param_setter();
-    match p {
-        HostParam::Stepped(p) => {
-            s.begin_set_parameter(p);
-            s.set_parameter(p, v);
-            s.end_set_parameter(p);
-        }
-        HostParam::Continuous(p, _) => {
-            s.begin_set_parameter(p);
-            s.set_parameter(p, v as f32);
-            s.end_set_parameter(p);
-        }
-    }
 }
 
 impl FxApp {
@@ -236,7 +216,7 @@ impl FxApp {
             params,
             notifier: RepaintNotifier::new(),
             clock: None,
-            gui: None,
+            gestures: None,
             view: None,
             route: None,
             scale: None,
@@ -245,7 +225,7 @@ impl FxApp {
 
     /// The host's context, through which the parameters are set.
     pub fn set_gui(&mut self, gui: GuiContext) {
-        self.gui = Some(gui);
+        self.gestures = Some(Gestures::new(self.params.clone(), gui));
     }
 
     /// One frame in `ui` (for a window of the caller's: the previews and the tests); the
@@ -260,6 +240,13 @@ impl FxApp {
     /// The section shown (for the tests).
     pub fn view(&self) -> Option<&FxView> {
         self.view.as_ref()
+    }
+
+    /// Help > About (the tests).
+    pub fn show_about(&mut self) {
+        if let Some(v) = &mut self.view {
+            v.show_about();
+        }
     }
 
     /// One frame of the view: the values in, the user's changes out to the host, and the
@@ -280,17 +267,26 @@ impl FxApp {
         let gr = self.params.shared.gr.load(Ordering::Relaxed);
         let knob_default = |id: &str| specs.iter().find(|f| f.ui == id).map(|f| f.spec.default);
         let changes = view.show(ui, &values, meter, gr, &knob_default);
-        if let Some(gui) = &self.gui {
+        let index = |id: &str| {
+            let ui = specs.iter().position(|f| f.ui == id);
+            ui.or_else(|| specs.iter().position(|f| f.id == id))
+        };
+        // a drag is one gesture: open before its first value, ended after its last (task-384)
+        let gestures = self.gestures.as_ref();
+        if let Some(g) = gestures {
+            g.hold(view.grabbed().and_then(index));
             for (id, byte) in changes {
-                let i = specs
-                    .iter()
-                    .position(|f| f.ui == id)
-                    .or_else(|| specs.iter().position(|f| f.id == id));
-                if let Some(i) = i {
-                    let v = params::value_of(&specs[i].spec, byte.clamp(0, 255) as u8);
-                    set_param(gui, &self.params.params()[i], v);
+                if let Some(i) = index(&id) {
+                    g.set(
+                        i,
+                        params::value_of(&specs[i].spec, byte.clamp(0, 255) as u8),
+                    );
                 }
             }
+        }
+        view.let_go();
+        if let Some(g) = gestures {
+            g.hold(view.grabbed().and_then(index));
         }
         if let Some(want) = view.take_resize() {
             // the host sizes the window; without a way to it the window resizes itself
@@ -320,7 +316,7 @@ impl NiceEguiApp for FxApp {
         let requests = clock.handle();
         egui_ctx.set_request_repaint_callback(move |info| requests.request_after(info.delay));
         self.clock = Some(clock);
-        self.gui = Some(gui_context);
+        self.set_gui(gui_context);
         let effect = self.params.effect;
         self.view = guard("build", || {
             egui_extras::install_image_loaders(&egui_ctx);
@@ -337,8 +333,9 @@ impl NiceEguiApp for FxApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
         if guard("frame", || self.frame(ui)).is_err() {
-            // the section is gone until the editor is opened again
+            // the section is gone until the editor is opened again, and with it a drag
             self.view = None;
+            self.gestures = None;
         }
         frame.set_key_capture(KeyCapture::IgnoreAll);
     }
@@ -359,6 +356,7 @@ impl NiceEguiApp for FxApp {
     fn editor_closed(&mut self) {
         self.clock = None;
         self.view = None;
-        self.gui = None;
+        // (an open gesture ends)
+        self.gestures = None;
     }
 }

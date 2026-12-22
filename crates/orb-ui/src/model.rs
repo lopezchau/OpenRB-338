@@ -295,6 +295,12 @@ pub struct Panel {
     pub events: Vec<Event>,
     /// The knob or fader being dragged (set by the window): the engine's value does not move it.
     pub held: Option<String>,
+    /// The knob or fader the user has hold of, for a port that tells its host
+    /// ([`crate::link::Port::grab`]): from the press over all the frames of the drag until
+    /// [`Panel::let_go`].
+    pub grabbed: Option<String>,
+    /// The window lost the focus in this frame (set by the window).
+    pub focus_lost: bool,
     /// The MIDI LED is lit while the time is before this (the panel's time in seconds; task-373:
     /// 300 ms after a message, docs/midi.md section 6). Set by the app's MIDI input.
     pub midi_until: f64,
@@ -418,6 +424,8 @@ impl Panel {
             vintage: false,
             events: Vec::new(),
             held: None,
+            grabbed: None,
+            focus_lost: false,
             midi_until: f64::NEG_INFINITY,
             midi_held: Vec::new(),
             knobs: HashMap::new(),
@@ -652,6 +660,16 @@ impl Panel {
             self.inst808 = i;
         } else {
             self.inst909 = i;
+        }
+    }
+
+    /// After the frame's events are sent: the grabbed control is let go of when it is not held
+    /// any more (the pointer released, the control gone) or the window lost the focus. After a
+    /// lost focus the drag may go on (a host may take the focus back while the button is
+    /// down): the control's next change grabs it again.
+    pub fn let_go(&mut self) {
+        if self.focus_lost || self.held.is_none() || self.held != self.grabbed {
+            self.grabbed = None;
         }
     }
 
