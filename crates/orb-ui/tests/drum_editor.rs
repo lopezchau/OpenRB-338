@@ -1110,3 +1110,434 @@ fn the_909_editors_place_is_its_own_in_the_settings_file() {
     let w2 = h2.app.drum_editor_window(M9).unwrap();
     assert_eq!(w2.min, Pos2::new(want[0] as f32, want[1] as f32));
 }
+
+// ---- the randomizer (task-383) ----------------------------------------------------------------
+
+use orb_ui::drum_randomizer::{self as rnd, Mode};
+use orb_ui::pattern_editor::Act;
+
+impl Harness {
+    /// Opens the editor and its randomizer panel on a pattern with hits, with the roll of
+    /// `seed`; what the frames send reaches the engine. The base pattern.
+    fn open_randomizer(&mut self, seed: u64) -> Vec<u8> {
+        self.open_editor();
+        let base = pattern(self.m);
+        self.set_bytes(&base);
+        self.app.set_drum_randomizer_seed(self.m, seed);
+        self.dice();
+        assert!(self.app.drum_randomizer_open(self.m));
+        base
+    }
+
+    /// The dice button, the frames in which the window takes its new width, and engine calls.
+    fn dice(&mut self) {
+        self.press("dice");
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+        self.settle();
+    }
+
+    /// Engine calls and frames: what the frames sent is in the engine.
+    fn settle(&mut self) {
+        self.calls(1);
+        self.calls(1);
+    }
+
+    fn engine(&mut self, p: u8) -> Vec<u8> {
+        engine(&mut self.audio, self.m.row(), p)
+    }
+
+    fn over(&self) -> Option<Vec<u8>> {
+        self.app.drum_randomizer_overlay(self.m)
+    }
+
+    fn set(&self) -> rnd::Settings {
+        self.app.settings.drum_randomizer[self.m.index()]
+    }
+
+    fn change(&mut self, f: impl FnOnce(&mut rnd::Settings)) {
+        let mut s = self.set();
+        f(&mut s);
+        self.app.drum_editor_act(self.m, DrumAct::Randomizer(s));
+        self.frame(vec![]);
+        self.settle();
+    }
+
+    /// The label of the row of step byte `column` (0 the AC row), a toggle.
+    fn label(&self, column: usize) -> Pos2 {
+        self.app
+            .drum_editor_label(self.m, column)
+            .expect("the labels are toggles")
+            .center()
+    }
+}
+
+/// A pattern with some hits in every row, no step with both of the 909's hi-hats.
+fn pattern(m: Machine) -> Vec<u8> {
+    let mut b = vec![0u8; 194];
+    b[1] = 16;
+    for st in 0..16 {
+        for c in 0..12 {
+            if (st + c) % 5 == 0 {
+                b[2 + 12 * st + c] = match m {
+                    Machine::Tr808 => 1,
+                    Machine::Tr909 if c == AC => 2,
+                    Machine::Tr909 => 1 + (st % 3) as u8,
+                };
+            }
+        }
+    }
+    b
+}
+
+/// The dice opens the panel with its controls in order, within the panel's native size, and
+/// closes it; what acts in Random only does nothing in Alter.
+#[test]
+fn the_dice_opens_the_randomizer_with_its_defaults_and_it_fits_the_panel() {
+    for m in Machine::ALL {
+        let mut h = Harness::on(m);
+        h.open_editor();
+        let narrow = h.app.drum_editor_window(m).unwrap();
+        let (shuffle, dice) = (h.hit("Shuffle"), h.hit("dice"));
+        assert!(dice.x > shuffle.x && (dice.y - shuffle.y).abs() < 2.0);
+        // at the grid's right edge, open or closed
+        let from_grid = |h: &Harness| {
+            let d = h.app.drum_editor_hit(m, "dice").unwrap().right();
+            d - h.app.drum_editor_cell(m, AC, 15).unwrap().right()
+        };
+        assert!(from_grid(&h).abs() < 0.5, "{m:?} {}", from_grid(&h));
+        let of_window = |h: &Harness| {
+            let w = h.app.drum_editor_window(m).unwrap();
+            h.app.drum_editor_hit(m, "dice").unwrap().left() - w.left()
+        };
+        let closed = of_window(&h);
+        assert!(h.app.drum_editor_hit(m, "apply").is_none());
+        assert!(h.app.drum_editor_label(m, 1).is_none());
+        h.dice();
+        assert_eq!(h.set(), rnd::Settings::default());
+        assert!(from_grid(&h).abs() < 0.5);
+        assert!((of_window(&h) - closed).abs() < 0.5, "it stays in place");
+        let wide = h.app.drum_editor_window(m).unwrap();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(PANEL_W, PANEL_H + MENU_H));
+        assert!(screen.contains_rect(wide), "{m:?} {wide:?}");
+        assert!(wide.width() > narrow.width() + 90.0);
+        let mut names = vec!["randomizer_header", "drums", "random", "alter", "groove"];
+        names.extend(["amount_hits", "amount_accent"]);
+        if m == Machine::Tr909 {
+            names.extend(["amount_high", "amount_flam"]);
+        } else {
+            assert!(h.app.drum_editor_hit(m, "amount_flam").is_none());
+        }
+        names.extend(["reroll", "apply"]);
+        let grid = h.app.drum_editor_cell(m, AC, 15).unwrap();
+        let mut y = 0.0;
+        for n in names {
+            let r = h.app.drum_editor_hit(m, n).unwrap_or_else(|| panic!("{n}"));
+            assert!(r.left() > grid.right() && wide.contains_rect(r), "{n}");
+            assert!(r.top() >= y - 1.0, "{n} in order");
+            y = r.top();
+        }
+        // Groove is a switch in Random, disabled in Alter
+        h.press("groove");
+        h.frame(vec![]);
+        assert!(!h.set().groove);
+        h.press("alter");
+        h.frame(vec![]);
+        let before = h.set();
+        assert_eq!(before.mode, Mode::Alter);
+        h.press("groove");
+        if m == Machine::Tr909 {
+            h.press("amount_high");
+            h.press("amount_flam");
+        }
+        h.frame(vec![]);
+        assert_eq!(h.set(), before, "disabled in Alter");
+        h.dice();
+        assert!(!h.app.drum_randomizer_open(m));
+        let w = h.app.drum_editor_window(m).unwrap();
+        assert_eq!(w.width(), narrow.width(), "collapsed");
+    }
+}
+
+#[test]
+fn rows_highlight_by_click_and_drag_and_the_drums_dropdown_sets_them() {
+    for m in Machine::ALL {
+        let mut h = Harness::on(m);
+        h.open_editor();
+        h.dice();
+        assert_eq!(rnd::group_of(m, h.set().rows), Some(1), "All");
+        let p = h.label(1);
+        h.click(p);
+        assert!(!h.set().row(1));
+        assert_eq!(rnd::group_of(m, h.set().rows), None, "a manual highlight");
+        // from the unlit BD down to HT: all lit; from the lit SD to HT: all unlit
+        let (sd, ht) = (h.label(2), h.label(5));
+        h.drag(&[p, ht]);
+        assert_eq!(h.set().rows, rnd::ALL_ROWS);
+        h.drag(&[sd, sd.lerp(ht, 0.5), ht]);
+        assert_eq!(h.set().rows, rnd::ALL_ROWS & !0b11_1100);
+        let ac = h.label(AC);
+        h.click(ac);
+        assert!(!h.set().row(AC) && h.set().row(1));
+        h.press("drums");
+        h.frame(vec![]);
+        for (n, _) in rnd::groups(m) {
+            assert!(h.app.drum_editor_hit(m, n).is_some(), "{n} is listed");
+        }
+        h.press("Hats");
+        h.frame(vec![]);
+        let hats = if m == Machine::Tr808 {
+            1 << 10 | 1 << 11
+        } else {
+            1 << CH909 | 1 << OH909
+        };
+        assert_eq!(h.set().rows, hats);
+        // only those rows differ
+        h.change(|s| s.amounts[0] = 100);
+        let (base, over) = (h.bytes(), h.over().unwrap());
+        for i in 2..194 {
+            assert!(base[i] == over[i] || hats & 1 << ((i - 2) % 12) != 0, "{i}");
+        }
+    }
+}
+
+#[test]
+fn the_overlay_plays_only_with_the_panel_open_and_the_song_keeps_the_base() {
+    for m in Machine::ALL {
+        let mut h = Harness::on(m);
+        let base = h.open_randomizer(5);
+        let p = h.app.drum_editor(m).pattern;
+        let over = h.over().expect("an overlay");
+        assert_ne!(over, base);
+        assert_eq!(h.engine(p), over, "the engine plays the overlay");
+        assert_eq!(h.bytes(), base, "the song keeps the base");
+        assert!(!h.app.doc.modified);
+        assert_eq!(h.app.undo_name(), None);
+        // Save and Export both write `song_bytes`: the same as with the panel closed
+        let song = h.app.song_bytes().unwrap();
+        // a slider away and back: the same overlay; Reroll: another
+        h.change(|s| s.amounts[0] = 90);
+        assert_ne!(h.engine(p), over);
+        h.change(|s| s.amounts[0] = 50);
+        assert_eq!(h.engine(p), over);
+        h.press("reroll");
+        h.settle();
+        let rolled = h.engine(p);
+        assert_ne!(rolled, over);
+        // the dice closes the panel: the base plays; open again: the same roll
+        h.dice();
+        assert_eq!(h.engine(p), base);
+        assert_eq!(h.app.song_bytes().unwrap(), song);
+        h.dice();
+        assert_eq!(h.engine(p), rolled);
+        // a manual edit edits the base, and the overlay is made again on it
+        h.change(|s| s.rows = 1 << 2);
+        let c = h.cell(1, 1);
+        h.click(c);
+        h.settle();
+        assert_ne!(cell(&h.bytes(), 1, 1), cell(&base, 1, 1));
+        assert_eq!(cell(&h.engine(p), 1, 1), cell(&h.bytes(), 1, 1));
+        assert_eq!(h.engine(p), h.over().unwrap());
+        h.undo();
+        // another pattern: the old one restored, the overlay on the new one
+        h.press("number_next");
+        h.settle();
+        let q = h.app.drum_editor(m).pattern;
+        assert_eq!(q, p + 1);
+        assert_eq!(h.engine(p), base);
+        assert_eq!(h.engine(q), h.over().unwrap());
+        // closing the window: the base plays, and a reopened editor has no panel
+        let w = h.app.drum_editor_window(m).unwrap();
+        h.click(Pos2::new(w.right() - 14.0, w.top() + 12.0));
+        h.settle();
+        assert!(!h.app.drum_editor(m).open && !h.app.drum_randomizer_open(m));
+        assert_eq!(h.engine(q), h.bytes());
+        h.open_editor();
+        assert!(!h.app.drum_randomizer_open(m));
+        // a new song closes the panel and plays as it is
+        h.dice();
+        h.app.new_now();
+        h.settle();
+        h.settle();
+        assert!(!h.app.drum_randomizer_open(m));
+        let q = h.app.drum_editor(m).pattern;
+        assert_eq!(h.engine(q), h.bytes());
+    }
+}
+
+#[test]
+fn apply_is_one_undo_and_rests_until_a_change() {
+    for m in Machine::ALL {
+        let mut h = Harness::on(m);
+        let base = h.open_randomizer(21);
+        let p = h.app.drum_editor(m).pattern;
+        let over = h.over().unwrap();
+        h.press("apply");
+        h.settle();
+        assert_eq!((h.bytes(), h.engine(p)), (over.clone(), over));
+        assert!(h.app.doc.modified);
+        assert_eq!(h.app.undo_name(), Some("Randomize Pattern"));
+        assert!(h.over().is_none(), "the overlay rests");
+        h.undo();
+        h.settle();
+        assert_eq!((h.bytes(), h.engine(p)), (base.clone(), base));
+        assert_eq!(h.app.undo_name(), None);
+        // a settings change ends the rest; Alter's Apply rests through a reopening
+        h.press("alter");
+        h.change(|s| s.amounts[0] = 100);
+        assert_eq!(h.engine(p), h.over().unwrap());
+        h.press("apply");
+        h.settle();
+        assert_eq!(h.app.undo_name(), Some("Alter Pattern"));
+        let applied = h.bytes();
+        h.dice();
+        h.dice();
+        assert!(h.over().is_none());
+        assert_eq!(h.engine(p), applied);
+        // away and back, or Reroll, ends it
+        h.press("number_next");
+        h.settle();
+        h.press("number_prev");
+        h.settle();
+        assert_eq!(h.engine(p), h.over().expect("plays again"));
+        h.press("apply");
+        assert!(h.over().is_none());
+        h.press("reroll");
+        assert!(h.over().is_some());
+    }
+}
+
+/// An Apply rests only in its song: with the panel closed, a new song still ends it.
+#[test]
+fn an_apply_does_not_rest_in_the_next_song() {
+    for m in Machine::ALL {
+        let mut h = Harness::on(m);
+        h.open_randomizer(21);
+        let p = h.app.drum_editor(m).pattern;
+        h.press("apply");
+        h.settle();
+        assert!(h.over().is_none());
+        h.dice();
+        h.app.new_now();
+        h.settle();
+        h.settle();
+        assert_eq!(h.app.drum_editor(m).pattern, p, "the same pattern");
+        h.dice();
+        let over = h.over().expect("the overlay plays in the new song");
+        assert_eq!(h.engine(p), over);
+    }
+}
+
+/// The engine's pattern `p` of row `row`, a 303's or a drum machine's.
+fn row_pattern(audio: &mut Audio, row: usize, p: u8) -> Vec<u8> {
+    let len = if row < 2 { 98 } else { 194 };
+    audio.current_mut().frame.devices.channels[row]
+        .patterns_mut()
+        .unwrap()[len * p as usize..][..len]
+        .to_vec()
+}
+
+/// The overlays of both 303s, the 808 and the 909 play at once; an Apply or a closing of one
+/// leaves the others.
+#[test]
+fn all_four_overlays_play_at_once_without_interfering() {
+    let mut h = Harness::on(Machine::Tr909);
+    for k in 0..2 {
+        h.app.open_pattern_editor(k);
+        h.app.set_randomizer_seed(k, 7 + k as u64);
+    }
+    for m in Machine::ALL {
+        h.app.open_drum_editor(m);
+        h.app.set_drum_randomizer_seed(m, 9);
+    }
+    h.frame(vec![]);
+    let at = |h: &Harness, r: usize| h.app.panel.rows[r].pattern;
+    let song = |h: &Harness, r: usize| h.app.link.as_ref().unwrap().pattern(r, at(h, r)).to_vec();
+    let base: Vec<Vec<u8>> = (0..4).map(|r| song(&h, r)).collect();
+    for k in 0..2 {
+        h.app.editor_act(k, Act::Dice);
+    }
+    for m in Machine::ALL {
+        h.app.drum_editor_act(m, DrumAct::Dice);
+    }
+    h.frame(vec![]);
+    h.settle();
+    let plays = |h: &mut Harness, r: usize| {
+        let p = at(h, r);
+        row_pattern(&mut h.audio, r, p)
+    };
+    let want = |h: &Harness, r: usize| match r {
+        0 | 1 => h.app.randomizer_overlay(r),
+        _ => h.app.drum_randomizer_overlay(Machine::ALL[r - 2]),
+    };
+    for (r, base) in base.iter().enumerate() {
+        let over = want(&h, r).expect("an overlay");
+        assert_ne!(over, *base, "{r}");
+        assert_eq!(plays(&mut h, r), over, "{r}");
+        assert_eq!(song(&h, r), *base, "{r}");
+    }
+    let over: Vec<Vec<u8>> = (0..4).map(|r| want(&h, r).unwrap()).collect();
+    h.app.drum_editor_act(Machine::Tr808, DrumAct::Apply);
+    h.app.drum_editor_act(Machine::Tr909, DrumAct::Dice);
+    h.frame(vec![]);
+    h.settle();
+    assert_eq!(song(&h, 2), over[2], "applied");
+    for (r, over) in over.iter().enumerate().take(3) {
+        assert_eq!(plays(&mut h, r), *over, "{r}");
+    }
+    assert_eq!(plays(&mut h, 3), base[3], "closed");
+    for r in [0, 1, 3] {
+        assert_eq!(song(&h, r), base[r], "{r}");
+    }
+}
+
+#[test]
+fn the_drum_panels_settings_are_kept_per_window_in_the_settings_file() {
+    for m in Machine::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("OpenRB-338.toml");
+        let mut h = Harness::on(m);
+        h.app.settings = Settings::load_from(&file);
+        h.open_editor();
+        h.dice();
+        h.press("groove");
+        h.press("alter");
+        for c in [AC, 3, 8] {
+            let p = h.label(c);
+            h.click(p);
+        }
+        h.change(|s| s.amounts = [35, 80, 50, 0]);
+        if m == Machine::Tr909 {
+            h.change(|s| s.amounts = [35, 80, 10, 20]);
+        }
+        h.frame(vec![]);
+        let want = h.set();
+        assert_eq!((want.mode, want.groove), (Mode::Alter, false));
+        assert_eq!(want.rows, rnd::ALL_ROWS & !(1 | 1 << 3 | 1 << 8));
+        let saved = Settings::load_from(&file);
+        let i = m.index();
+        assert_eq!(saved.drum_randomizer[i], want);
+        assert_eq!(saved.drum_randomizer[1 - i], rnd::Settings::default());
+        assert_eq!(saved.randomizer, Settings::default().randomizer);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(["[randomizer_808]", "[randomizer_909]"][i]));
+        assert!(!text.contains(["[randomizer_909]", "[randomizer_808]"][i]));
+        assert_eq!(text.contains("flam"), m == Machine::Tr909, "{text}");
+        // wrong values keep the defaults, unknown rows are skipped
+        std::fs::write(
+            &file,
+            "[randomizer_808]\nmode = 3\nhits = 101\naccent = \"x\"\nrows = [\"bd\", \"zz\"]\n",
+        )
+        .unwrap();
+        let s = Settings::load_from(&file).drum_randomizer[0];
+        let defaults = rnd::Settings::default();
+        assert_eq!(
+            s,
+            rnd::Settings {
+                rows: 1 << 1,
+                ..defaults
+            }
+        );
+    }
+}

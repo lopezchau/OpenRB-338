@@ -14,18 +14,25 @@
 //! path, `crate::link::Link::set_pattern`), as in the 303 editor (`crate::pattern_editor`): it
 //! is heard, marks the song modified, shows on the panel and is undone by the one-level Undo. A
 //! drag is one change. The window's frame is `crate::editor_frame`, shared with the 303 editor.
+//!
+//! The randomizer (task-383) is the 303 editor's (`crate::randomizer_panel`) with the drums'
+//! rules (`crate::drum_randomizer`): its overlay plays while the window and its panel are open,
+//! the song keeps the base, and Apply writes it as one edit.
 
 use egui::{Color32, Context, CornerRadius, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::app::App;
 use crate::behavior::{self, Mods};
+use crate::drum_randomizer as rnd;
 pub use crate::editor_frame::step_pattern;
 use crate::editor_frame::{
     self as frame, ARROW, CELL_H, HEAD_H, KEY_W, LABEL_SIZE, Number, Placing, Press, SPLIT_H,
     STEPS, cell_rect, dimmed, paint_columns,
 };
 use crate::model::Panel;
-use crate::palette::{AMBER, BG, INK_DIM, SLATE_DARK};
+use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK};
+use crate::randomizer::fresh_seed;
+use crate::randomizer_panel::{self as panel, Rand, dice_button, paint_base, paint_highlight};
 use crate::settings::Settings;
 
 /// The bytes of a drum pattern: the shuffle flag, the length, 16 steps of 12 bytes.
@@ -523,6 +530,14 @@ pub enum DrumAct {
     },
     /// The mouse went up: the end of a drag.
     Release,
+    /// The dice button: opens or closes the randomizer panel (task-383).
+    Dice,
+    /// The randomizer's settings changed.
+    Randomizer(rnd::Settings),
+    /// Reroll: a new roll with the same settings.
+    Reroll,
+    /// Apply: the overlay is written into the pattern (one Undo).
+    Apply,
 }
 
 /// A drag on the grid: the row, the value the first cell took, the last step painted, and
@@ -554,6 +569,8 @@ pub struct DrumEditor {
     drums_down: bool,
     ac_down: bool,
     hits: Hits,
+    /// The randomizer panel (task-383).
+    pub rand: Rand,
 }
 
 /// Where the window drew its parts last.
@@ -567,6 +584,9 @@ struct Hits {
     dimmed: bool,
     /// The entry the 909's switch showed (`None` for the 808, which has none).
     entry: Option<Entry>,
+    /// The labels of the drum rows and of the AC row while the randomizer's panel is open (its
+    /// row toggles).
+    keys: [Option<Rect>; 2],
 }
 
 impl DrumEditor {
@@ -582,7 +602,12 @@ const COL_W: f32 = 27.0;
 /// What the window shows of the song in a frame.
 struct Shown {
     m: Machine,
+    /// The pattern as it plays: the randomizer's overlay while there is one.
     bytes: Vec<u8>,
+    /// The base under an overlay that differs from it (its hits are outlined).
+    base: Option<Vec<u8>>,
+    /// The randomizer's settings while its panel is open.
+    rand: Option<rnd::Settings>,
     pattern: u8,
     playing: Option<usize>,
     paste: bool,
@@ -668,7 +693,55 @@ impl App {
     /// The selection rule, in both modes: the editor shows the machine's selected pattern (a
     /// selection on the panel moves it, song playback's too; so does the switch of mode).
     pub(crate) fn drum_follow(&mut self, m: Machine) {
-        self.drum_editors[m.index()].pattern = self.panel.rows[m.row()].pattern;
+        let e = &mut self.drum_editors[m.index()];
+        e.pattern = self.panel.rows[m.row()].pattern;
+        e.rand.pattern_seen(e.pattern);
+    }
+
+    /// Where the window drew the label of the row of step byte `column` (0 the AC row) last while
+    /// its randomizer's panel was open (a press there toggles the row's highlight).
+    pub fn drum_editor_label(&self, m: Machine, column: usize) -> Option<Rect> {
+        let [drums, ac] = self.drum_editor(m).hits.keys;
+        if column == AC {
+            ac
+        } else {
+            Some(panel::row_rect(drums?, column - 1))
+        }
+    }
+
+    /// Whether the randomizer panel of machine `m`'s window is open (task-383).
+    pub fn drum_randomizer_open(&self, m: Machine) -> bool {
+        self.drum_editor(m).rand.open
+    }
+
+    /// Restarts the roll of machine `m`'s window from `seed` (tests, screenshots).
+    pub fn set_drum_randomizer_seed(&mut self, m: Machine, seed: u64) {
+        self.drum_editors[m.index()].rand.roll(seed);
+    }
+
+    /// The overlay machine `m`'s window plays on its pattern: `None` unless the window and its
+    /// panel are open on a song and no Apply rests on the pattern (task-383).
+    pub fn drum_randomizer_overlay(&self, m: Machine) -> Option<Vec<u8>> {
+        let e = self.drum_editor(m);
+        if !(e.open && e.rand.plays(e.pattern)) {
+            return None;
+        }
+        let base = self.link.as_ref()?.pattern(m.row(), e.pattern);
+        let set = &self.settings.drum_randomizer[m.index()];
+        Some(rnd::overlay(m, base, set, &rnd::Roll::new(e.rand.seed)))
+    }
+
+    /// Keeps the engine's copy of machine `m`'s overlay right, every frame ([`Rand::sync`]). A
+    /// new song closes the panel.
+    fn drum_randomizer_sync(&mut self, m: Machine) {
+        let i = m.index();
+        let e = &mut self.drum_editors[i];
+        e.rand.pattern_seen(e.pattern);
+        e.rand.song_seen(self.doc_serial);
+        let p = e.pattern;
+        let want = self.drum_randomizer_overlay(m).map(|o| (p, o));
+        let link = self.link.as_mut();
+        self.drum_editors[i].rand.sync(link, m.row(), want);
     }
 
     /// The editor's pattern as the link holds it, after the panel's pending events were noted
@@ -721,6 +794,7 @@ impl App {
                 let e = &mut self.drum_editors[m.index()];
                 e.pattern = pattern;
                 e.gesture = None;
+                e.rand.pattern_seen(pattern);
                 if self.panel.rows[r].pattern != pattern {
                     self.select_pattern(r, pattern);
                 }
@@ -788,6 +862,22 @@ impl App {
                 });
             }
             DrumAct::Release => self.drum_editors[m.index()].gesture = None,
+            DrumAct::Dice => self.drum_editors[m.index()].rand.toggle(self.doc_serial),
+            DrumAct::Randomizer(set) => {
+                if self.settings.drum_randomizer[m.index()] != set {
+                    self.settings.set_drum_randomizer(m, set);
+                    self.drum_editors[m.index()].rand.changed();
+                }
+            }
+            DrumAct::Reroll => self.drum_editors[m.index()].rand.roll(fresh_seed()),
+            DrumAct::Apply => {
+                let Some(o) = self.drum_randomizer_overlay(m) else {
+                    return;
+                };
+                let what = panel::undo_name(self.settings.drum_randomizer[m.index()].mode);
+                self.drum_edit(m, what, false, |_| o);
+                self.drum_editors[m.index()].rand.apply(p);
+            }
         }
     }
 
@@ -795,6 +885,7 @@ impl App {
     pub(crate) fn drum_editors_ui(&mut self, ctx: &Context) {
         for m in Machine::ALL {
             self.drum_editor_ui(ctx, m);
+            self.drum_randomizer_sync(m);
         }
     }
 
@@ -805,6 +896,7 @@ impl App {
         }
         if self.link.is_none() {
             self.drum_editors[i].open = false;
+            self.drum_editors[i].rand.close();
             return;
         }
         self.drum_follow(m);
@@ -816,9 +908,14 @@ impl App {
             Machine::Tr808 => self.panel.playing_step808,
             Machine::Tr909 => self.panel.playing_step909,
         };
+        let base = link.pattern(r, p).to_vec();
+        let over = self.drum_randomizer_overlay(m);
+        let open = self.drum_editors[i].rand.open;
         let shown = Shown {
             m,
-            bytes: link.pattern(r, p).to_vec(),
+            bytes: over.clone().unwrap_or_else(|| base.clone()),
+            base: over.filter(|o| *o != base).map(|_| base),
+            rand: open.then_some(self.settings.drum_randomizer[i]),
             pattern: p,
             playing: playing.filter(|_| self.panel.rows[r].pattern == p),
             // always enabled, as the 303 editor's (the clipboard is read on the click)
@@ -838,7 +935,13 @@ impl App {
             keep: !plugin,
         };
         let out = frame::show_window(ctx, spec, &mut win, |ui| {
-            length_drag = window_ui(ui, editor, &shown, &mut acts);
+            panel::beside(
+                ui,
+                (editor, &mut acts),
+                shown.rand,
+                |ui, (e, acts)| length_drag = window_ui(ui, e, &shown, acts),
+                |ui, (e, acts), set| randomizer_ui(ui, m, e, set, acts),
+            );
         });
         self.drum_editors[i].win = win;
         if out.pressed {
@@ -856,9 +959,16 @@ impl App {
                 self.fail(e);
             }
         }
+        // the randomizer's settings are written once the mouse is let go
+        if self.drum_editors[i].rand.take_unsaved(ctx)
+            && let Err(e) = self.settings.save()
+        {
+            self.fail(e);
+        }
         if !out.open {
             self.drum_editors[i].open = false;
             self.drum_editors[i].gesture = None;
+            self.drum_editors[i].rand.close();
             self.editor_unfocus(r);
         }
     }
@@ -911,6 +1021,10 @@ fn window_ui(ui: &mut Ui, e: &mut DrumEditor, s: &Shown, acts: &mut Vec<DrumAct>
         if h.shuffle {
             acts.push(DrumAct::Shuffle);
         }
+        let least_w = KEY_W + COL_W * STEPS as f32;
+        if dice_button(ui, least_w, s.rand.is_some(), &mut e.hits.buttons) {
+            acts.push(DrumAct::Dice);
+        }
     });
     // ---- the 909's entry switch, a second header row (the top row has no room left on the
     // smallest panel) ----
@@ -956,7 +1070,7 @@ fn window_ui(ui: &mut Ui, e: &mut DrumEditor, s: &Shown, acts: &mut Vec<DrumAct>
 
     // ---- the drum rows ----
     let painter = ui.painter().clone();
-    let drums = rows_block(ui, e, s, block_w, grid_w, &s.labels, 1);
+    let drums = rows_block(ui, e, s, vec2(block_w, grid_w), &s.labels, 1, acts);
     e.hits.drums = Some(drums);
     let id = egui::Id::unique((s.m.salt(), "drums"));
     match frame::grid_press(ui, id, drums, DRUMS, &mut e.drums_down) {
@@ -974,7 +1088,7 @@ fn window_ui(ui: &mut Ui, e: &mut DrumEditor, s: &Shown, acts: &mut Vec<DrumAct>
     // ---- the divider, then the AC row ----
     let (split, _) = ui.allocate_exact_size(vec2(block_w, SPLIT_H), Sense::hover());
     frame::divider(&painter, split, drums.right());
-    let ac = rows_block(ui, e, s, block_w, grid_w, &["AC"], AC);
+    let ac = rows_block(ui, e, s, vec2(block_w, grid_w), &["AC"], AC, acts);
     e.hits.ac = Some(ac);
     let id = egui::Id::unique((s.m.salt(), "ac"));
     match frame::grid_press(ui, id, ac, 1, &mut e.ac_down) {
@@ -1002,6 +1116,57 @@ fn window_ui(ui: &mut Ui, e: &mut DrumEditor, s: &Shown, acts: &mut Vec<DrumAct>
     length_drag
 }
 
+/// The randomizer's panel at the window's right (task-383), top to bottom: the Drums dropdown,
+/// Random and Alter (one selected), Groove, the amounts (High and Flam the 909's), Reroll and
+/// Apply. What acts in Random only is disabled in Alter.
+fn randomizer_ui(
+    ui: &mut Ui,
+    m: Machine,
+    e: &mut DrumEditor,
+    mut set: rnd::Settings,
+    acts: &mut Vec<DrumAct>,
+) {
+    let before = set;
+    let b = &mut e.hits.buttons;
+    panel::header(ui, b);
+    ui.label("Drums");
+    let names: Vec<&'static str> = rnd::groups(m).iter().map(|g| g.0).collect();
+    let id = egui::Id::unique((m.salt(), "rows"));
+    let chosen = rnd::group_of(m, set.rows);
+    if let Some(i) = panel::rows_combo(ui, id, "drums", &names, chosen, b) {
+        set.rows = rnd::groups(m)[i].1;
+    }
+    ui.add_space(6.0);
+    panel::mode_buttons(ui, &mut set.mode, b);
+    ui.add_space(4.0);
+    let random = set.mode == rnd::Mode::Random;
+    let r = ui
+        .add_enabled(random, egui::Checkbox::new(&mut set.groove, "Groove"))
+        .on_hover_text("Random favors musical positions");
+    b.push(("groove", r.rect));
+    ui.add_space(4.0);
+    ui.label("Amount");
+    for &a in rnd::Amount::of(m) {
+        let on = random || matches!(a, rnd::Amount::Hits | rnd::Amount::Accent);
+        let v = &mut set.amounts[a as usize];
+        panel::amount(ui, a.label(), AMOUNT_HITS[a as usize], v, on, b);
+    }
+    ui.add_space(8.0);
+    let (reroll, apply) = panel::roll_buttons(ui, b);
+    if reroll {
+        acts.push(DrumAct::Reroll);
+    }
+    if apply {
+        acts.push(DrumAct::Apply);
+    }
+    if set != before {
+        acts.push(DrumAct::Randomizer(set));
+    }
+}
+
+/// The names [`App::drum_editor_hit`] knows the amounts' sliders by.
+const AMOUNT_HITS: [&str; 4] = ["amount_hits", "amount_accent", "amount_high", "amount_flam"];
+
 /// The tooltip of an entry switch's button (the user's text, review of task-281), with the
 /// platform's key that holds it ("Hold Cmd" on macOS, "Hold Ctrl" elsewhere, ...).
 pub fn entry_tip(x: Entry, is_mac: bool) -> String {
@@ -1021,16 +1186,20 @@ pub fn entry_tip(x: Entry, is_mac: bool) -> String {
 }
 
 /// A block of rows labeled `labels` (each with its full name as a tooltip) over the 16 step
-/// columns, the first row instrument `first` (the next rows the next instruments); its grid's
-/// rect.
+/// columns, the first row instrument `first` (the next rows the next instruments), the block and
+/// its grid `block_w` and `grid_w` wide; its grid's rect. With the randomizer's panel open the
+/// labels toggle its rows, and the base's hits it removed are outlined.
 fn rows_block(
     ui: &mut Ui,
     e: &mut DrumEditor,
     s: &Shown,
-    block_w: f32,
-    grid_w: f32,
+    Vec2 {
+        x: block_w,
+        y: grid_w,
+    }: Vec2,
     labels: &[&'static str],
     first: usize,
+    acts: &mut Vec<DrumAct>,
 ) -> Rect {
     let n = labels.len();
     let (block, _) = ui.allocate_exact_size(vec2(block_w, CELL_H * n as f32), Sense::hover());
@@ -1040,15 +1209,38 @@ fn rows_block(
     );
     let painter = ui.painter().clone();
     let len = s.bytes[1].clamp(1, STEPS as u8) as usize;
+    let keys = Rect::from_min_size(block.min, vec2(KEY_W, block.height()));
+    let of = usize::from(first == AC);
+    e.hits.keys[of] = s.rand.map(|_| keys);
+    // (before the labels' tooltips, which stay on top)
+    if let Some(mut set) = s.rand {
+        let id = egui::Id::unique((s.m.salt(), "keys", first));
+        let pressed = e
+            .rand
+            .rows_press(ui, id, keys, n, of, |r| set.row(first + r));
+        if !pressed.is_empty() {
+            for (r, on) in pressed {
+                set.set_row(first + r, on);
+            }
+            acts.push(DrumAct::Randomizer(set));
+        }
+    }
     for (r, &label) in labels.iter().enumerate() {
         let y = block.top() + r as f32 * CELL_H;
         let lrect = Rect::from_min_size(pos2(block.left(), y), Vec2::new(KEY_W, CELL_H));
+        let row = Rect::from_min_size(pos2(grid.left(), y), vec2(grid_w, CELL_H));
+        let fill: Color32 = if r % 2 == 0 { SLATE_DARK } else { BG };
+        painter.rect_filled(row, 0.0, fill);
+        let lit = s.rand.is_some_and(|set| set.row(first + r));
+        if lit {
+            paint_highlight(&painter, lrect, row);
+        }
         painter.text(
             pos2(lrect.right() - 6.0, lrect.center().y),
             egui::Align2::RIGHT_CENTER,
             label,
             egui::FontId::proportional(LABEL_SIZE),
-            INK_DIM,
+            if lit { INK } else { INK_DIM },
         );
         ui.interact(
             lrect,
@@ -1057,9 +1249,6 @@ fn rows_block(
         )
         .on_hover_text(label_name(label));
         e.hits.labels.push(label);
-        let row = Rect::from_min_size(pos2(grid.left(), y), vec2(grid_w, CELL_H));
-        let fill: Color32 = if r % 2 == 0 { SLATE_DARK } else { BG };
-        painter.rect_filled(row, 0.0, fill);
     }
     paint_columns(&painter, grid, len, s.playing);
     for r in 0..n {
@@ -1067,6 +1256,8 @@ fn rows_block(
             if let Some(c) = s.m.color(cell(&s.bytes, st, first + r)) {
                 let rect = cell_rect(grid, st, r).shrink2(vec2(3.0, 3.0));
                 painter.rect_filled(rect, CornerRadius::same(2), dimmed(c, st >= len));
+            } else if s.base.as_ref().is_some_and(|b| cell(b, st, first + r) != 0) {
+                paint_base(&painter, cell_rect(grid, st, r).shrink2(vec2(4.0, 4.0)));
             }
         }
     }

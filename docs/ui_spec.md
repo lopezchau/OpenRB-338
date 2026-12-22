@@ -2540,7 +2540,7 @@ editor looks the same in the Classic and Modern skins):
   selection rules below). Copy, Paste (always enabled; the
   clipboard is read on the click, task-287) and Clear; Length 1-16, a `DragValue`; the Shuffle toggle,
   the pattern's own shuffle flag (byte 0), not the song's shuffle amount; and the randomizer's
-  dice button (section 23.1).
+  dice button at the row's right end (section 23.1).
 - **The step numbers** 1 to 16 over the grid; the playing step's number is amber.
 - **The note grid**: the piano roll's 13 keys on the left, low C at the bottom to the C an
   octave above at the top (pitch 0x0c is real data, so the 13th key is needed); every key is
@@ -2636,14 +2636,19 @@ change in the frames right after an Escape on the focused field.
 
 Designed by the user on 2026-12-04 from lovkov-ops' closed pull request 9 (its `random.rs`
 and `scale.rs`; the rest of that pull request was not taken). Code:
-`crates/orb-ui/src/randomizer.rs` (the settings, the rolls, the overlay; unit tests) and
-`crates/orb-ui/src/pattern_editor.rs` (the panel, the highlights, the live overlay); tests:
+`crates/orb-ui/src/randomizer.rs` (the settings, the rolls, the overlay; unit tests),
+`crates/orb-ui/src/pattern_editor.rs` (the panel) and `crates/orb-ui/src/randomizer_panel.rs`
+(the window parts shared with the drum editors: the state, the live overlay's sending, the dice,
+the row toggles; `Rand`); tests:
 `crates/orb-ui/tests/pattern_editor.rs` (the randomizer's section) and
 `crates/orb-plugin/tests/editor.rs` `the_randomizers_overlay_stays_out_of_the_plugins_state_until_apply`.
-The 808 and 909 editors have none. The standalone app, the plugin's editor and the web page
+The 808 and 909 editors have their own (sections 24.1
+and 25.1). The standalone app, the plugin's editor and the web page
 alike.
 
-**Opening.** A dice button after Shuffle in each 303 window's top row (a die's five-pip face,
+**Opening.** A dice button at the right end of each 303 window's top row, its right edge on the
+Transpose arrows' column's (the user's change of 2026-12-22), at the same place in the editor with
+the panel open or closed (a die's five-pip face,
 painted in code like the editor's arrows; tooltip "Randomizer"). A click latches it and the
 window widens to the right, uncovering the panel (96 points wide, a line between; the wider
 window, about 604 points, still fits the panel at its native 624-point width); a
@@ -2721,8 +2726,8 @@ and its panel are open.
   a list of the patterns it sent unsaved and sends the document's again
   (`OrbParams::restore_unsaved`, from `EditorApp::editor_closed`, the failed frame and the next
   opening for what a full queue refused).
-- A new song (File > New, Open, a plugin's state or song load) closes the panel: no overlay of
-  the old song reaches the new one.
+- A new song (File > New, Open, a plugin's state or song load) closes the panel and ends an
+  Apply's rest, also when the panel is closed: no overlay of the old song reaches the new one.
 
 **How it reaches the engine** (the mechanism). The song model never holds an overlay: the
 link's pattern mirror (what Save, Export, the plugin's state and its clip export write) keeps
@@ -2776,7 +2781,8 @@ both can be open.
 - **The top row**: the bank buttons A B C D; the pattern number 1-8 between its left and right
   arrows, which step through A1..D8 (8 goes on to the next bank's 1) and stop at A1 and D8
   (`drum_editor::step_pattern`; the 808 has no 1/2 switch); Copy, Paste (always enabled; an
-  808 pattern only, task-287) and Clear; Length 1-16; Shuffle (the pattern's flag, byte 0).
+  808 pattern only, task-287) and Clear; Length 1-16; Shuffle (the pattern's flag, byte 0);
+  the randomizer's dice button at the row's right end (section 24.1).
 - **The step numbers** 1 to 16; the playing step's is amber.
 - **11 drum rows**, top to bottom BD, SD, the five switched slots, CB, CY, OH, CH (step bytes 1
   to 11), labeled in the 303 editor's label column (66 points, 15.5-point names). The labels of
@@ -2820,6 +2826,75 @@ No Follow button.
 task-284; the Edit menu shows Ctrl/Cmd+E and Ctrl/Cmd+Z). The editor's inputs are still
 `drum_editor::Input`, each run by `tests/drum_editor.rs`.
 
+### 24.1 The randomizer (task-383)
+
+Designed with the user on 2026-12-22. It takes the place of the original's Randomize and Alter
+Pattern and Drum for the drums (section 28.3; task-382 items 17 and 19: the menu commands are not
+added). It is the 303's randomizer (section 23.1) in everything not said here: the dice at the
+right end of the top row (here its right edge is the grid's), the panel at the window's right,
+the row labels as toggles (a drag stays on the drum rows or on AC), Reroll, Apply (one Undo, then
+the rest), the live overlay and how it reaches the engine, what closes it, and the settings per
+window. The overlays of both 303s, the 808 and the 909 can play at once. Code: `crates/orb-ui/src/drum_randomizer.rs` (the rules; unit tests),
+`crates/orb-ui/src/drum_editor.rs` (the panel) and `crates/orb-ui/src/randomizer_panel.rs`
+(shared); tests: `crates/orb-ui/tests/drum_editor.rs` (the randomizer's section) and
+`crates/orb-plugin/tests/editor.rs`
+`the_drum_randomizers_stay_out_of_the_state_and_end_with_the_gui`. This section is for both
+machines; what only the 909 has is section 25.1.
+
+**The panel**, top to bottom: the header; **Drums**; **Random** and **Alter**; the checkbox
+**Groove** (Random only: disabled in Alter); **Amount**: Hits and Accent; **Reroll** and
+**Apply**.
+- **Drums**, a dropdown that sets the highlighted rows: None, All (AC included), Kick & Snare
+  (BD SD), Hats (OH CH), Toms (LT/LC MT/MC HT/HC), Cymbal (CY), Percussion (RS/CL CP/MA CB). A
+  switched slot is one row whatever its switch. It shows nothing for a manual highlight that is
+  no entry.
+- The defaults: Random, All, Groove on, Hits 50%, Accent 25%.
+
+**Random** makes new values in the highlighted rows, within the pattern's length:
+- **A drum row**: a roll gives each lane its own density as the original does (section 28.3): d
+  uniform in 1..15, p = 1/(d+1). A step is a hit (1) when its fixed number is below Hits x 2 x p:
+  50% is the original's distribution, 100% twice it, 0% none.
+- **AC** (1): on when its number is below Accent.
+- **Groove** multiplies each step's threshold by its weight below, so it still only adds hits as
+  the amount rises. The weights do not average 1: a favored step comes on at most densities, and
+  a row's number of hits differs from the even one. At Accent 100% some steps can stay off. Off,
+  every step has the weight 1. The weights are a proposal to tune by ear (`W_*` in
+  `drum_randomizer.rs`), by step:
+
+| Row | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| AC | 2.5 | 0.4 | 1 | 0.4 | 2 | 0.4 | 1 | 0.4 | 2 | 0.4 | 1 | 0.4 | 2 | 0.4 | 1 | 0.4 |
+| BD | 8 | 0.3 | 0.8 | 0.3 | 5 | 0.3 | 0.8 | 0.3 | 6 | 0.3 | 1.5 | 0.3 | 5 | 0.3 | 0.8 | 0.3 |
+| SD | 0.1 | 0.2 | 0.3 | 0.3 | 8 | 0.2 | 0.3 | 0.8 | 0.1 | 0.8 | 0.3 | 0.3 | 8 | 0.2 | 0.3 | 0.8 |
+| LT/LC | 0.2 | 0.2 | 0.2 | 0.4 | 0.2 | 0.2 | 0.4 | 0.4 | 0.2 | 0.2 | 0.4 | 0.4 | 0.5 | 0.5 | 3 | 4 |
+| MT/MC | 0.2 | 0.2 | 0.2 | 0.4 | 0.2 | 0.2 | 0.4 | 0.4 | 0.2 | 0.2 | 0.4 | 0.4 | 0.5 | 4 | 3 | 0.5 |
+| HT/HC | 0.2 | 0.2 | 0.2 | 0.4 | 0.2 | 0.2 | 0.4 | 0.4 | 0.2 | 0.2 | 0.4 | 0.4 | 4 | 3 | 0.5 | 0.5 |
+| RS/CL | 3 | 0.2 | 0.2 | 3 | 0.2 | 0.2 | 3 | 0.2 | 0.2 | 0.2 | 3 | 0.2 | 3 | 0.2 | 0.2 | 0.2 |
+| CP/MA | 0.1 | 0.1 | 0.2 | 0.2 | 7 | 0.1 | 0.2 | 0.3 | 0.1 | 0.1 | 0.2 | 0.2 | 7 | 0.1 | 0.3 | 0.5 |
+| 808 CB | 1 | 0.3 | 2 | 0.5 | 1 | 0.3 | 2 | 0.5 | 1 | 0.3 | 2 | 0.5 | 1 | 0.3 | 2 | 0.5 |
+| 808 CY | 5 | 0.2 | 0.8 | 0.2 | 1 | 0.2 | 0.8 | 0.2 | 2 | 0.2 | 0.8 | 0.2 | 1 | 0.2 | 0.8 | 0.2 |
+| OH | 0.2 | 0.1 | 5 | 0.2 | 0.2 | 0.1 | 5 | 0.2 | 0.2 | 0.1 | 5 | 0.2 | 0.2 | 0.1 | 5 | 0.2 |
+| CH | 1.5 | 0.8 | 3 | 0.8 | 1.5 | 0.8 | 3 | 0.8 | 1.5 | 0.8 | 3 | 0.8 | 1.5 | 0.8 | 3 | 0.8 |
+| 909 CC | 12 | 0.2 | 0.4 | 0.2 | 0.4 | 0.2 | 0.4 | 0.2 | 3 | 0.2 | 0.4 | 0.2 | 0.4 | 0.2 | 0.4 | 0.8 |
+| 909 RC | 3 | 0.5 | 5 | 0.5 | 3 | 0.5 | 5 | 0.5 | 3 | 0.5 | 5 | 0.5 | 3 | 0.5 | 5 | 0.5 |
+
+  In words: the kick and AC on the beats; snare and clap on steps 5 and 13; both hi-hats on the
+  offbeats (3, 7, 11, 15), the closed one also on the beats and some sixteenths; the toms a fill
+  down over steps 13 to 16; rim shot or claves the son clave (1, 4, 7, 11, 13); the cowbell and
+  the ride eighths; the cymbal and the crash step 1.
+
+**Alter** moves the values the pattern has, each highlighted lane on its own: every lane has its
+own numbers and its own order (the user's choice, unlike the 303's rows: lanes that move together
+would only change the places of whole steps). A drum lane's share of steps that take part is
+Hits, AC's Accent.
+
+**The grid** shows the overlay; a base hit the overlay removed or moved is outlined. A hit whose
+value alone changed (the 909) has no outline.
+
+**Settings**: the table `randomizer_808` (`mode`, `rows` as names, `"bd"` `"sd"` `"lt"` `"mt"`
+`"ht"` `"rs"` `"cp"` `"cb"` `"cy"` `"oh"` `"ch"` `"ac"`, `groove`, `hits`, `accent`; absent while
+they are the defaults).
+
 ## 25. The 909 pattern editor (task-281)
 
 A floating editor for one TR-909 pattern, designed by the user on 2026-11-22 on the 808 editor's
@@ -2842,8 +2917,8 @@ In the plugin, which takes no keys (section 20), the menu item opens it. Its pla
 under `pattern_editor_909_pos` in `OpenRB-338.toml` (the standalone app's only, section 17).
 
 **Layout**: the 808 editor's (section 24): the top row (bank, the pattern number between its
-arrows A1..D8, Copy, Paste, Clear, Length, Shuffle), then a second header row with the **entry
-switch**, the segments Cycle | Low | High | Flam with no label in front (the user's review;
+arrows A1..D8, Copy, Paste, Clear, Length, Shuffle, the dice at the right end, section 25.1),
+then a second header row with the **entry switch**, the segments Cycle | Low | High | Flam with no label in front (the user's review;
 on a row of its own: the top row has no room left on the smallest panel, 624 points), the
 step numbers, **11 drum rows** BD SD LT MT HT RS CP CH
 OH CC RC (step bytes 1 to 11; tooltips with the full names, "Crash Cymbal", "Ride Cymbal"),
@@ -2885,6 +2960,30 @@ Linux).
 
 **Keyboard Shortcuts** (section 18, Help): no group for this editor (the user's cut of
 task-284), as for the 808's.
+
+### 25.1 The randomizer (task-383)
+
+The 808's (section 24.1), with these differences:
+- **Drums**: None, All, Kick & Snare (BD SD), Hats (CH OH), Toms (LT MT HT), Cymbals (CC RC),
+  Percussion (RS CP).
+- **Densities**: LT, MT, HT, CC and RC have p = 1/(4d+1), as in the original.
+- **Values**: AC's "on" is 2. Two more amounts, **High** (50% at first) and **Flam** (0%): the
+  share of the hits that are flams (3), and the share of the other hits that are high (2), the
+  rest low (1), each by a fixed number of the step, so Hits never changes the value of a hit that
+  stays. They act in Random only and are disabled in Alter, where a hit moves with its value.
+- **CH and OH**: the randomizer puts no two hi-hats on a step, and changes no row that is not
+  highlighted (the original's Randomize does not apply the rule).
+  - Random, both highlighted: where both would have a hit, the one that comes on at the lower
+    Hits has the step, at every Hits (so raising the slider still only adds). With one
+    highlighted, it gets no hit where the pattern has the other.
+  - Alter, both highlighted: they move together as one lane (CH's numbers). With one, the steps
+    that hold the other do not take part. No hit is lost.
+  - A song may hold both on a step. Alter leaves such a step as it is; Random leaves at most one
+    of them when either row is highlighted.
+- **Settings**: the table `randomizer_909` (the rows `"bd"` `"sd"` `"lt"` `"mt"` `"ht"` `"rs"`
+  `"cp"` `"ch"` `"oh"` `"cc"` `"rc"` `"ac"`; `high` and `flam` too).
+- The panel is a little higher than the editor, so the window grows down too; it fits the panel
+  at its native size.
 
 ## 26. The web version (task-172, task-174)
 
@@ -3371,9 +3470,9 @@ no Initialize items and no shortcut texts, and its Paste reads the system clipbo
 | Shift Drum Left / Right | pattern, 808, 909 | rotate the selected lane | none | missing | 14 |
 | Transpose... | pattern, 303 | dialog, -12..12, octave flags carried; OB-31 | only the 303 editors' one-semitone buttons, wrapping in 13 rows, flags kept | missing; different | 15 |
 | Randomize Pattern / Accents etc. (Ctrl+R) / Pitches | pattern, 303 | as 28.3 | none | missing | 16 |
-| Randomize Pattern / Drum | pattern, 808, 909 | as 28.3 | none | missing | 17 |
+| Randomize Pattern / Drum | pattern, 808, 909 | as 28.3 | the drum editors' randomizer panel (24.1, 25.1); no menu item (decided) | different | 17 |
 | Alter Pattern (Ctrl+Y) / Pitches / Accents etc. (Ctrl+U) | pattern, 303 | as 28.3 | none | missing | 18 |
-| Alter Pattern (Ctrl+Y) / Drum | pattern, 808, 909 | as 28.3 | none | missing | 19 |
+| Alter Pattern (Ctrl+Y) / Drum | pattern, 808, 909 | as 28.3 | the drum editors' randomizer panel (24.1, 25.1); no menu item (decided) | different | 19 |
 | Vintage ReBirth Synth Sound | both | Edit menu | Options menu | different (decided: task-047) | 20 |
 | Preferences... | both | the Preferences dialog | no dialog: Options > Play Mod Startup Sound, Audio Output..., MIDI Input... | different | 21 |
 | Undo (Ctrl/Cmd+Z) | both | none (no undo in the exe) | one level (section 18) | orb-only | 22 |

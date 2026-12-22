@@ -24,6 +24,7 @@ use orb_plugin::editor::{
 };
 use orb_plugin::instance::{self, Kit, Mode, OrbParams};
 use orb_ui::app::App;
+use orb_ui::drum_editor::{DrumAct, Machine};
 use orb_ui::embed::{
     CORNER, DRAG_OUT, Embed, MARGIN_X, MARGIN_Y, MENU_H, MODE_DRAG_STEP, PLUGIN_HIDDEN,
     PLUGIN_MODE_KNOB, PLUGIN_MODE_LED_X, PLUGIN_MODE_ROWS, PluginFormat, PluginMode, corner_rect,
@@ -31,7 +32,7 @@ use orb_ui::embed::{
 };
 use orb_ui::layout::{self, PANEL_H, PANEL_W};
 use orb_ui::menu::Cmd;
-use orb_ui::pattern_editor::Flag;
+use orb_ui::pattern_editor::{Act, Flag};
 use orb_ui::settings::Settings;
 
 use common::{song_bytes, test_mod};
@@ -623,6 +624,68 @@ fn closing_the_plugins_gui_with_the_panel_open_restores_the_base() {
     h.process(&[]);
     assert_eq!(engine(&mut h), base, "the engine plays the base again");
     assert_eq!(h.params.main().doc.patterns[0][98 * p..][..98], base[..]);
+}
+
+/// task-383: the drum editors' randomizers in the plugin: the overlay stays out of the state
+/// until Apply, and the GUI closing with every panel open (both 303s, the 808 and the 909)
+/// leaves the engine on the document's patterns.
+#[test]
+fn the_drum_randomizers_stay_out_of_the_state_and_end_with_the_gui() {
+    let mut h = Harness::new(with("303_accent0"));
+    for k in 0..2 {
+        h.app.open_pattern_editor(k);
+        h.app.set_randomizer_seed(k, 5);
+        h.app.editor_act(k, Act::Dice);
+    }
+    for m in Machine::ALL {
+        h.app.open_drum_editor(m);
+        h.app.set_drum_randomizer_seed(m, 5);
+        h.app.drum_editor_act(m, DrumAct::Dice);
+    }
+    let len = |r: usize| if r < 2 { 98 } else { 194 };
+    let at = |h: &Harness, r: usize| len(r) * h.app.panel.rows[r].pattern as usize;
+    let state = |h: &Harness, r: usize| {
+        let m = h.params.main();
+        m.doc.patterns[r][at(h, r)..][..len(r)].to_vec()
+    };
+    let engine = |h: &mut Harness, r: usize| {
+        let at = at(h, r);
+        h.core.audio_mut().current_mut().frame.devices.channels[r]
+            .patterns_mut()
+            .unwrap()[at..][..len(r)]
+            .to_vec()
+    };
+    let over = |h: &Harness, r: usize| match r {
+        0 | 1 => h.app.randomizer_overlay(r),
+        _ => h.app.drum_randomizer_overlay(Machine::ALL[r - 2]),
+    };
+    let base: Vec<_> = (0..4).map(|r| state(&h, r)).collect();
+    for _ in 0..3 {
+        h.frame(vec![]);
+        h.process(&[]);
+    }
+    for (r, base) in base.iter().enumerate() {
+        let o = over(&h, r).expect("an overlay");
+        assert_ne!(o, *base, "{r}");
+        assert_eq!(engine(&mut h, r), o, "{r}: the engine plays the overlay");
+        assert_eq!(state(&h, r), *base, "{r}: the state keeps the base");
+    }
+    // the GUI closes: the App goes without a frame to restore anything
+    h.params.restore_unsaved();
+    h.process(&[]);
+    for (r, base) in base.iter().enumerate() {
+        assert_eq!(engine(&mut h, r), *base, "{r}: the base again");
+    }
+    // Apply writes the state
+    for m in Machine::ALL {
+        let o = over(&h, m.row()).unwrap();
+        h.app.drum_editor_act(m, DrumAct::Apply);
+        h.frame(vec![]);
+        h.process(&[]);
+        assert_eq!(state(&h, m.row()), o);
+        assert_eq!(engine(&mut h, m.row()), o);
+        assert_eq!(h.app.undo_name(), Some("Randomize Pattern"));
+    }
 }
 
 /// task-280: the plugin's Edit menu opens the 808 pattern editor (no shortcut text, with the

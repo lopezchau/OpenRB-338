@@ -1117,6 +1117,9 @@ fn the_dice_opens_the_randomizer_panel_at_the_right_and_closes_it() {
     let shuffle = h.app.pattern_editor_hit(0, "Shuffle").unwrap();
     let dice = h.app.pattern_editor_hit(0, "dice").unwrap();
     assert!(dice.left() >= shuffle.right(), "the dice is after Shuffle");
+    // at the right edge of the Transpose arrows' column
+    let up = h.app.pattern_editor_hit(0, "transpose_up").unwrap();
+    assert!((dice.right() - up.right()).abs() < 0.5, "{dice:?} {up:?}");
     assert!((dice.center().y - shuffle.center().y).abs() < 2.0);
     assert!(
         h.app.pattern_editor_hit(0, "apply").is_none(),
@@ -1124,6 +1127,11 @@ fn the_dice_opens_the_randomizer_panel_at_the_right_and_closes_it() {
     );
     h.dice();
     assert!(h.app.randomizer_open(0));
+    assert_eq!(
+        h.app.pattern_editor_hit(0, "dice"),
+        Some(dice),
+        "it stays in place"
+    );
     let wide = h.app.pattern_editor_window(0).unwrap();
     assert!(wide.width() > narrow.width() + 100.0, "{narrow:?} {wide:?}");
     assert_eq!(wide.left(), narrow.left(), "it expands to the right");
@@ -1421,6 +1429,30 @@ fn a_new_song_closes_the_panel_and_leaks_no_overlay() {
         "the new song's pattern plays as it is"
     );
     assert!(!h.app.doc.modified);
+}
+
+/// (task-383's review) An Apply rests only in its song: with the panel closed, a new song still
+/// ends it.
+#[test]
+fn an_apply_does_not_rest_in_the_next_song() {
+    let mut h = Harness::new();
+    h.open_randomizer(21);
+    let p = h.app.pattern_editor(0).pattern;
+    h.press("apply");
+    h.settle_engine();
+    assert!(h.app.randomizer_overlay(0).is_none());
+    h.dice();
+    h.app.new_now();
+    h.settle_engine();
+    h.settle_engine();
+    assert_eq!(h.app.pattern_editor(0).pattern, p, "the same pattern");
+    h.dice();
+    h.settle_engine();
+    let over = h
+        .app
+        .randomizer_overlay(0)
+        .expect("the overlay plays in the new song");
+    assert_eq!(h.engine(p), over);
 }
 
 #[test]

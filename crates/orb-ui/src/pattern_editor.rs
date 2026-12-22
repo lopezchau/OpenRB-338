@@ -16,9 +16,9 @@
 //! The window's frame (its placing, the header's controls, the grid's geometry and painting) is
 //! shared with the drum editors (`crate::editor_frame`, task-280).
 //!
-//! The randomizer (task-379): the dice button after Shuffle opens a panel at the window's right
-//! (Scale, Random or Alter, the Note, Accent and Slide amounts, Reroll, Apply) and highlights
-//! the rows it changes on the piano roll and the flag rows. Its overlay
+//! The randomizer (task-379): the dice button at the right of the top row opens a panel at the
+//! window's right (Scale, Random or Alter, the Note, Accent and Slide amounts, Reroll, Apply) and
+//! highlights the rows it changes on the piano roll and the flag rows. Its overlay
 //! ([`crate::randomizer::overlay`] of the pattern) is a live preview: the engine plays it while
 //! the window and its panel are open, sent as a whole pattern the song does not keep
 //! ([`crate::link::Link::send_unsaved_pattern`]); the link's mirror, the song, its saving and
@@ -35,6 +35,7 @@ use crate::editor_frame::{
 pub use crate::editor_frame::{STEPS, step_pattern};
 use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::randomizer::{self as rnd, Amount, Roll};
+use crate::randomizer_panel::{self as panel, Rand, dice_button, paint_base, paint_highlight};
 
 /// The pitches of the piano roll: C to the C an octave above (note bytes 0..=12).
 pub const PITCHES: u8 = 13;
@@ -243,64 +244,6 @@ pub enum Act {
     Apply,
 }
 
-/// The randomizer of a window (task-379).
-#[derive(Clone, Debug)]
-pub struct Rand {
-    /// The dice is latched: the panel is open.
-    pub open: bool,
-    /// The roll the overlay is made from.
-    pub roll: Roll,
-    /// The pattern Apply wrote the overlay into: the overlay rests on it (the engine plays the
-    /// applied pattern) until the settings, the roll or the pattern change.
-    applied: Option<u8>,
-    /// What the engine holds instead of the base, if anything.
-    sent: Option<Sent>,
-    /// The song ([`App::doc_serial`]) the panel was opened on: a new song closes it.
-    serial: u64,
-    /// A drag over the row labels: the piano keys or the flag labels, the value its first row
-    /// took, the last row set.
-    rows_drag: Option<RowsDrag>,
-    keys_down: bool,
-    labels_down: bool,
-    /// The settings changed since the settings file was written (it is written once no mouse
-    /// button is down, not at every step of a slider's drag).
-    unsaved: bool,
-}
-
-impl Default for Rand {
-    fn default() -> Self {
-        Self {
-            open: false,
-            roll: Roll::new(rnd::fresh_seed()),
-            applied: None,
-            sent: None,
-            serial: 0,
-            rows_drag: None,
-            keys_down: false,
-            labels_down: false,
-            unsaved: false,
-        }
-    }
-}
-
-/// An overlay sent to the engine: its pattern, the link's pattern revision then
-/// ([`crate::link::Link::pattern_rev`]: a new one means the engine may hold another copy now)
-/// and the bytes.
-#[derive(Clone, Debug)]
-struct Sent {
-    pattern: u8,
-    rev: u64,
-    bytes: Vec<u8>,
-}
-
-/// A drag over the row labels: the piano keys (`notes`) or the flag labels.
-#[derive(Clone, Copy, Debug)]
-struct RowsDrag {
-    notes: bool,
-    on: bool,
-    last: usize,
-}
-
 /// A drag on a grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gesture {
@@ -375,15 +318,6 @@ pub fn row_fill(pitch: u8) -> Color32 {
 }
 
 impl Editor {
-    /// An Apply rests only on its pattern: a change of the window's pattern ends it (section
-    /// 23.1), so the overlay plays on the new pattern and again on the applied one after a
-    /// switch back.
-    fn rand_pattern_seen(&mut self) {
-        if self.rand.applied.is_some_and(|p| p != self.pattern) {
-            self.rand.applied = None;
-        }
-    }
-
     /// The editor of 303 `synth` (0 or 1), closed.
     pub fn new(synth: usize) -> Self {
         Self {
@@ -491,9 +425,7 @@ impl App {
 
     /// Restarts the roll of the window of 303 `k` from `seed` (tests, screenshots).
     pub fn set_randomizer_seed(&mut self, k: usize, seed: u64) {
-        let r = &mut self.editors[k.min(1)].rand;
-        r.roll = Roll::new(seed);
-        r.applied = None;
+        self.editors[k.min(1)].rand.roll(seed);
     }
 
     /// The overlay the window of 303 `k` plays on its pattern: `None` unless the window and
@@ -501,66 +433,27 @@ impl App {
     pub fn randomizer_overlay(&self, k: usize) -> Option<Vec<u8>> {
         let k = k.min(1);
         let e = &self.editors[k];
-        if !(e.open && e.rand.open) || e.rand.applied == Some(e.pattern) {
+        if !(e.open && e.rand.plays(e.pattern)) {
             return None;
         }
         let base = self.link.as_ref()?.pattern(k, e.pattern);
         Some(rnd::overlay(
             base,
             &self.settings.randomizer[k],
-            &e.rand.roll,
+            &Roll::new(e.rand.seed),
         ))
     }
 
-    /// Keeps the engine's copy of the randomizer's overlay right (task-379), every frame: the
-    /// overlay of the window of 303 `k` goes to the engine when it changed or the engine may
-    /// hold another copy of the pattern (an edit of the base, a song loaded); the base goes
-    /// back where an overlay was sent and no longer plays (the panel or the window closed, the
-    /// window switched patterns, Apply). Neither touches the song: the mirror keeps the base.
-    /// A new song closes the panel. What the engine does not take now is sent at a later frame.
+    /// Keeps the engine's copy of the overlay of the window of 303 `k` right, every frame
+    /// ([`Rand::sync`]). A new song closes the panel.
     pub(crate) fn randomizer_sync(&mut self, k: usize) {
-        self.editors[k].rand_pattern_seen();
-        let r = &mut self.editors[k].rand;
-        if r.open && r.serial != self.doc_serial {
-            r.open = false;
-            r.applied = None;
-        }
+        let e = &mut self.editors[k];
+        e.rand.pattern_seen(e.pattern);
+        e.rand.song_seen(self.doc_serial);
         let want = self
             .randomizer_overlay(k)
             .map(|o| (self.editors[k].pattern, o));
-        let Some(link) = self.link.as_mut() else {
-            self.editors[k].rand.sent = None;
-            return;
-        };
-        let r = &mut self.editors[k].rand;
-        let rev = link.pattern_rev();
-        if let Some(s) = &r.sent
-            && want.as_ref().is_none_or(|(p, _)| *p != s.pattern)
-        {
-            let base = link.pattern(k, s.pattern).to_vec();
-            if !link.send_unsaved_pattern(k, s.pattern, &base) {
-                return;
-            }
-            r.sent = None;
-        }
-        let Some((p, o)) = want else {
-            return;
-        };
-        let current = r
-            .sent
-            .as_ref()
-            .is_some_and(|s| s.pattern == p && s.rev == rev && s.bytes == o);
-        // with nothing sent the engine holds the base
-        if current || (r.sent.is_none() && o == link.pattern(k, p)) {
-            return;
-        }
-        if link.send_unsaved_pattern(k, p, &o) {
-            r.sent = Some(Sent {
-                pattern: p,
-                rev,
-                bytes: o,
-            });
-        }
+        self.editors[k].rand.sync(self.link.as_mut(), k, want);
     }
 
     /// The selection rule (docs/ui_spec.md section 23), the drum editors' (task-290), in both
@@ -568,7 +461,8 @@ impl App {
     /// song playback's too; so does the switch of mode).
     pub(crate) fn editor_follow(&mut self, k: usize) {
         self.editors[k].pattern = self.panel.rows[k].pattern;
-        self.editors[k].rand_pattern_seen();
+        let e = &mut self.editors[k];
+        e.rand.pattern_seen(e.pattern);
     }
 
     /// The pattern of the editor of 303 `k` as the link holds it, after the panel's pending
@@ -728,36 +622,24 @@ impl App {
                 }
             }
             Act::Dice => {
-                let serial = self.doc_serial;
-                let r = &mut self.editors[k].rand;
-                r.open = !r.open;
-                r.serial = serial;
-                // an Apply keeps resting through a close and a reopening (section 23.1)
-                r.rows_drag = None;
+                self.editors[k].rand.toggle(self.doc_serial);
             }
             Act::Randomizer(set) => {
                 if self.settings.randomizer[k] != set {
                     self.settings.set_randomizer(k, set);
-                    let r = &mut self.editors[k].rand;
-                    r.unsaved = true;
-                    r.applied = None;
+                    self.editors[k].rand.changed();
                 }
             }
             Act::Reroll => {
-                let r = &mut self.editors[k].rand;
-                r.roll = Roll::new(rnd::fresh_seed());
-                r.applied = None;
+                self.editors[k].rand.roll(rnd::fresh_seed());
             }
             Act::Apply => {
                 let Some(o) = self.randomizer_overlay(k) else {
                     return;
                 };
-                let what = match self.settings.randomizer[k].mode {
-                    rnd::Mode::Random => "Randomize Pattern",
-                    rnd::Mode::Alter => "Alter Pattern",
-                };
+                let what = panel::undo_name(self.settings.randomizer[k].mode);
                 self.editor_edit(k, what, false, |_| o);
-                self.editors[k].rand.applied = Some(p);
+                self.editors[k].rand.apply(p);
             }
         }
     }
@@ -769,7 +651,7 @@ impl App {
         let e = &mut self.editors[k];
         e.pattern = pattern;
         e.gesture = None;
-        e.rand_pattern_seen();
+        e.rand.pattern_seen(pattern);
         if self.panel.rows[k].pattern != pattern {
             self.select_pattern(k, pattern);
         }
@@ -790,6 +672,7 @@ impl App {
         }
         if self.link.is_none() {
             self.editors[k].open = false;
+            self.editors[k].rand.close();
             return;
         }
         self.editor_follow(k);
@@ -834,26 +717,13 @@ impl App {
             keep: !plugin,
         };
         let out = frame::show_window(ctx, spec, &mut win, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let left = ui
-                    .vertical(|ui| {
-                        length_drag = window_ui(ui, editor, &shown, &mut acts);
-                    })
-                    .response
-                    .rect;
-                if let Some(set) = shown.rand {
-                    // a line as high as the editor (egui's separator would take the whole
-                    // height the screen leaves, and the window with it)
-                    let (line, _) =
-                        ui.allocate_exact_size(vec2(5.0, left.height()), Sense::hover());
-                    ui.painter().line_segment(
-                        [line.center_top(), line.center_bottom()],
-                        Stroke::new(1.0, SLATE_LINE),
-                    );
-                    ui.vertical(|ui| randomizer_ui(ui, editor, set, &mut acts));
-                }
-            });
+            panel::beside(
+                ui,
+                (editor, &mut acts),
+                shown.rand,
+                |ui, (e, acts)| length_drag = window_ui(ui, e, &shown, acts),
+                |ui, (e, acts), set| randomizer_ui(ui, e, set, acts),
+            );
         });
         self.editors[k].win = win;
         if out.pressed {
@@ -877,19 +747,16 @@ impl App {
             }
         }
         // the randomizer's settings are written once the mouse is let go
-        if self.editors[k].rand.unsaved && !ctx.input(|i| i.pointer.any_down()) {
-            self.editors[k].rand.unsaved = false;
-            if let Err(e) = self.settings.save() {
-                self.fail(e);
-            }
+        if self.editors[k].rand.take_unsaved(ctx)
+            && let Err(e) = self.settings.save()
+        {
+            self.fail(e);
         }
         if !out.open {
             let e = &mut self.editors[k];
             e.open = false;
             e.gesture = None;
-            // the overlay goes with the window: a reopened editor shows what plays
-            e.rand.open = false;
-            e.rand.rows_drag = None;
+            e.rand.close();
             self.editor_unfocus(k);
         }
     }
@@ -943,7 +810,8 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
         if h.shuffle {
             acts.push(Act::Shuffle);
         }
-        if dice_button(ui, s.rand.is_some(), &mut e.hits.buttons) {
+        let least_w = KEY_W + CELL_W * STEPS as f32 + GAP + ARROW.x;
+        if dice_button(ui, least_w, s.rand.is_some(), &mut e.hits.buttons) {
             acts.push(Act::Dice);
         }
     });
@@ -1025,16 +893,8 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
     if let Some(mut set) = s.rand {
         let id = egui::Id::unique((salt(s.synth), "keys"));
         let pitch = |r: usize| PITCHES - 1 - r as u8;
-        let r = &mut e.rand;
-        let press = RowsPress {
-            id,
-            rect: keys,
-            rows,
-            notes: true,
-        };
-        let set_rows = press.run(ui, &mut r.keys_down, &mut r.rows_drag, |row| {
-            set.note(pitch(row))
-        });
+        let lit = |row| set.note(pitch(row));
+        let set_rows = e.rand.rows_press(ui, id, keys, rows, 0, lit);
         if !set_rows.is_empty() {
             for (row, on) in set_rows {
                 set.set_note(pitch(row), on);
@@ -1123,16 +983,8 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
     e.hits.labels = s.rand.map(|_| labels);
     if let Some(mut set) = s.rand {
         let id = egui::Id::unique((salt(s.synth), "labels"));
-        let r = &mut e.rand;
-        let press = RowsPress {
-            id,
-            rect: labels,
-            rows: frows,
-            notes: false,
-        };
-        let set_rows = press.run(ui, &mut r.labels_down, &mut r.rows_drag, |row| {
-            set.flag(Flag::ALL[row])
-        });
+        let lit = |row| set.flag(Flag::ALL[row]);
+        let set_rows = e.rand.rows_press(ui, id, labels, frows, 1, lit);
         if !set_rows.is_empty() {
             for (row, on) in set_rows {
                 set.set_flag(Flag::ALL[row], on);
@@ -1170,218 +1022,32 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
     length_drag
 }
 
-/// The tint of a row the randomizer changes, over the grid's row.
-const HIGHLIGHT: Color32 = Color32::from_rgba_premultiplied(0x26, 0x1a, 0x00, 0x26);
-
-/// A highlighted row (task-379): its label (`key`, a piano key or a flag row's label) gets an
-/// amber bar at its left edge, its grid row an amber tint.
-fn paint_highlight(painter: &egui::Painter, key: Rect, row: Rect) {
-    painter.rect_filled(row, 0.0, HIGHLIGHT);
-    let bar = Rect::from_min_size(key.min + vec2(1.0, 2.0), vec2(4.0, key.height() - 4.0));
-    painter.rect_filled(bar, CornerRadius::same(1), AMBER);
-}
-
-/// The base's note or flag under an overlay that moved or removed it: an outline.
-fn paint_base(painter: &egui::Painter, c: Rect) {
-    painter.rect_stroke(
-        c,
-        CornerRadius::same(2),
-        Stroke::new(1.0, INK_DIM.gamma_multiply(0.7)),
-        egui::StrokeKind::Inside,
-    );
-}
-
-/// The mouse on a column of row labels (the piano keys or the flag rows' labels), which toggle
-/// the randomizer's rows as the step grid's cells toggle: a press toggles the row under it, a
-/// drag gives every row it crosses the value the first row took.
-struct RowsPress {
-    id: egui::Id,
-    rect: Rect,
-    rows: usize,
-    /// The piano keys (else the flag labels): a drag stays on the column it began on.
-    notes: bool,
-}
-
-impl RowsPress {
-    /// The rows to set in this frame, each with its value; `lit(row)` is a row's highlight;
-    /// `was_down` is the column's press at the last frame, updated.
-    fn run(
-        self,
-        ui: &Ui,
-        was_down: &mut bool,
-        drag: &mut Option<RowsDrag>,
-        lit: impl Fn(usize) -> bool,
-    ) -> Vec<(usize, bool)> {
-        let r = ui.interact(self.rect, self.id, Sense::click_and_drag());
-        let row_at = |p: egui::Pos2| {
-            let row = ((p.y - self.rect.top()) / CELL_H).floor();
-            (row >= 0.0).then_some((row as usize).min(self.rows - 1))
-        };
-        if let Some(row) = r.hover_pos().and_then(row_at) {
-            let h = Rect::from_min_size(
-                pos2(self.rect.left(), self.rect.top() + row as f32 * CELL_H),
-                vec2(self.rect.width(), CELL_H),
-            );
-            ui.painter()
-                .rect_filled(h, 0.0, Color32::from_white_alpha(18));
-        }
-        let down = r.is_pointer_button_down_on();
-        let first = !*was_down;
-        *was_down = down;
-        if !down {
-            if !first && drag.is_some_and(|d| d.notes == self.notes) {
-                *drag = None;
-            }
-            return Vec::new();
-        }
-        let p = ui.input(|i| {
-            if first {
-                i.pointer.press_origin().or(i.pointer.latest_pos())
-            } else {
-                i.pointer.latest_pos()
-            }
-        });
-        let Some(row) = p.and_then(row_at) else {
-            return Vec::new();
-        };
-        if first {
-            let on = !lit(row);
-            *drag = Some(RowsDrag {
-                notes: self.notes,
-                on,
-                last: row,
-            });
-            return vec![(row, on)];
-        }
-        let Some(d) = drag.as_mut().filter(|d| d.notes == self.notes) else {
-            return Vec::new();
-        };
-        let (a, b) = (d.last.min(row), d.last.max(row));
-        d.last = row;
-        let on = d.on;
-        (a..=b).filter(|&r| lit(r) != on).map(|r| (r, on)).collect()
-    }
-}
-
-/// The dice button after Shuffle (task-379), latched while the randomizer's panel is open: a
-/// die's face with five pips, painted in code as the editor's arrows are. Whether clicked.
-fn dice_button(ui: &mut Ui, latched: bool, buttons: &mut Vec<(&'static str, Rect)>) -> bool {
-    let h = ui.spacing().interact_size.y;
-    let (rect, r) = ui.allocate_exact_size(vec2(h + 6.0, h), Sense::click());
-    buttons.push(("dice", rect));
-    let v = ui.style().interact_selectable(&r, latched);
-    let fill = if latched {
-        ui.visuals().selection.bg_fill
-    } else {
-        v.weak_bg_fill
-    };
-    ui.painter().rect(
-        rect,
-        v.corner_radius,
-        fill,
-        v.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
-    let face = Rect::from_center_size(rect.center(), vec2(h - 5.0, h - 5.0));
-    let ink = if latched || r.hovered() { INK } else { INK_DIM };
-    ui.painter().rect_stroke(
-        face,
-        CornerRadius::same(3),
-        Stroke::new(1.2, ink),
-        egui::StrokeKind::Inside,
-    );
-    let q = face.width() * 0.27;
-    let c = face.center();
-    for d in [
-        vec2(0.0, 0.0),
-        vec2(-q, -q),
-        vec2(q, -q),
-        vec2(-q, q),
-        vec2(q, q),
-    ] {
-        ui.painter().circle_filled(c + d, 1.4, ink);
-    }
-    r.on_hover_text("Randomizer").clicked()
-}
-
-/// The width of the randomizer's panel.
-const RAND_W: f32 = 96.0;
-
 /// The randomizer's panel at the window's right (task-379), top to bottom: the Scale dropdown,
 /// Random and Alter (one selected), the Note, Accent and Slide amounts, Reroll and Apply.
 fn randomizer_ui(ui: &mut Ui, e: &mut Editor, mut set: rnd::Settings, acts: &mut Vec<Act>) {
     let before = set;
     let b = &mut e.hits.buttons;
-    ui.set_width(RAND_W);
-    frame::compact(ui);
-    // the header: the title's font, larger and brighter than the section labels, over a line
-    let (head, _) = ui.allocate_exact_size(vec2(RAND_W, 22.0), Sense::hover());
-    ui.painter().text(
-        head.left_center(),
-        egui::Align2::LEFT_CENTER,
-        "Randomizer",
-        egui::TextStyle::Heading.resolve(ui.style()),
-        INK,
-    );
-    b.push(("randomizer_header", head));
-    let (line, _) = ui.allocate_exact_size(vec2(RAND_W, 5.0), Sense::hover());
-    ui.painter().line_segment(
-        [line.left_center(), line.right_center()],
-        Stroke::new(1.0, SLATE_LINE),
-    );
+    panel::header(ui, b);
     ui.label("Scale");
-    let names = rnd::scale_names();
+    let id = egui::Id::unique((salt(e.synth), "scale"));
     let chosen = rnd::scale_of(set.notes);
-    let r = egui::ComboBox::from_id_salt(egui::Id::unique((salt(e.synth), "scale")))
-        .width(RAND_W)
-        .height(400.0)
-        .selected_text(chosen.map_or("", |i| names[i]))
-        .show_ui(ui, |ui| {
-            for (i, n) in names.iter().enumerate() {
-                let r = ui.selectable_label(chosen == Some(i), *n);
-                b.push((n, r.rect));
-                if r.clicked() {
-                    set.notes = rnd::scale_notes(i);
-                }
-            }
-        });
-    b.push(("scale", r.response.rect));
+    if let Some(i) = panel::rows_combo(ui, id, "scale", &rnd::scale_names(), chosen, b) {
+        set.notes = rnd::scale_notes(i);
+    }
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().button_padding.x = 2.0;
-        for (m, name, label) in [
-            (rnd::Mode::Random, "random", "Random"),
-            (rnd::Mode::Alter, "alter", "Alter"),
-        ] {
-            let r = ui.add(egui::Button::selectable(set.mode == m, label));
-            b.push((name, r.rect));
-            if r.clicked() {
-                set.mode = m;
-            }
-        }
-    });
+    panel::mode_buttons(ui, &mut set.mode, b);
     ui.add_space(6.0);
     ui.label("Amount");
     for a in Amount::ALL {
-        // the name over its slider: the panel stays narrow enough for the window to fit the
-        // panel's native width (624 points)
-        ui.label(egui::RichText::new(a.label()).size(12.0).color(INK_DIM));
-        ui.spacing_mut().slider_width = RAND_W - 48.0;
-        let mut v = set.amounts[a as usize];
-        let r = ui.add(egui::Slider::new(&mut v, 0..=100).suffix("%"));
-        b.push((AMOUNT_HITS[a as usize], r.rect));
-        set.amounts[a as usize] = v;
+        let v = &mut set.amounts[a as usize];
+        panel::amount(ui, a.label(), AMOUNT_HITS[a as usize], v, true, b);
     }
     ui.add_space(8.0);
-    let size = vec2(RAND_W, ui.spacing().interact_size.y + 2.0);
-    let r = ui.add_sized(size, egui::Button::new("Reroll"));
-    b.push(("reroll", r.rect));
-    if r.clicked() {
+    let (reroll, apply) = panel::roll_buttons(ui, b);
+    if reroll {
         acts.push(Act::Reroll);
     }
-    let r = ui.add_sized(size, egui::Button::new("Apply"));
-    b.push(("apply", r.rect));
-    if r.clicked() {
+    if apply {
         acts.push(Act::Apply);
     }
     if set != before {

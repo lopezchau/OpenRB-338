@@ -173,10 +173,10 @@ fn flag_index(f: Flag) -> usize {
 /// A small random number generator (xorshift64*, as pull request 9's): enough for musical
 /// randomness, no crate.
 #[derive(Clone, Copy, Debug)]
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         // splitmix64 of the seed, so near seeds give unrelated streams; never 0
         let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -195,7 +195,7 @@ impl Rng {
     }
 
     /// A number in 0.0..1.0.
-    fn unit(&mut self) -> f64 {
+    pub(crate) fn unit(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
 }
