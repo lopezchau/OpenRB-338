@@ -1,7 +1,7 @@
 //! The 1.x import's message stream (`orb_engine::load::load_1x`) against `tools/rb1x.py`, its
 //! Python twin, on synthetic songs: a pseudo-random song block and every mapped controller of
-//! tracks 2..5, enough events to flush a track buffer mid-walk. The user's 129 real 1.x songs are
-//! compared by the env-gated `crates/orb-cli/tests/thirdparty.rs`.
+//! tracks 2..5, enough events to flush a track buffer mid-walk; and on the generated songs of
+//! `tests/songs/rb1x`, whose references the twin's messages made (task-388).
 
 #[path = "../../../tests/common/python.rs"]
 mod python;
@@ -81,6 +81,69 @@ fn song(seed: u32) -> Vec<u8> {
     .write()
 }
 
+/// The messages of `load_1x` for the song at `path`, which must equal `tools/rb1x.py`'s.
+fn assert_equals_rb1x_py(path: &Path, what: &str) -> Vec<Vec<u8>> {
+    let data = std::fs::read(path).unwrap();
+    let ours = load::load_1x(&Song1x::parse(&data).unwrap())
+        .unwrap()
+        .messages(0);
+    let out = python::python()
+        .arg("-c")
+        .arg(
+            "import os, struct, sys\n\
+         sys.path.insert(0, os.path.join(sys.argv[1], 'tools'))\n\
+         import rb1x\n\
+         m = rb1x.read_song(sys.argv[2]).load_messages()\n\
+         sys.stdout.buffer.write(struct.pack('<I', len(m)) + \
+         b''.join(struct.pack('<I', len(x)) + x for x in m))\n",
+        )
+        .arg(root())
+        .arg(path)
+        .output()
+        .expect("cannot run the rb1x dump");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let b = out.stdout;
+    let u = |p: usize| u32::from_le_bytes(b[p..p + 4].try_into().unwrap()) as usize;
+    let mut theirs = Vec::new();
+    let mut p = 4;
+    for _ in 0..u(0) {
+        theirs.push(b[p + 4..p + 4 + u(p)].to_vec());
+        p += 4 + u(p);
+    }
+    assert_eq!(ours.len(), theirs.len(), "{what}: message count");
+    for (i, (a, t)) in ours.iter().zip(&theirs).enumerate() {
+        assert!(a == t, "{what}: message {i} differs");
+    }
+    ours
+}
+
+#[test]
+fn equals_rb1x_py_on_the_generated_songs() {
+    let mut n = 0;
+    for e in std::fs::read_dir(root().join("tests/songs/rb1x/songs")).unwrap() {
+        let p = e.unwrap().path();
+        assert_equals_rb1x_py(&p, &p.display().to_string());
+        n += 1;
+    }
+    assert_eq!(n, 13);
+}
+
+/// What `tests/songs/rb1x/songs/parse.rbs` holds that only the reader sees: the events of the track
+/// that runs on the status of the track before it arrive, those after an end of track do not.
+#[test]
+fn the_parse_song_reads_as_built() {
+    let data = std::fs::read(root().join("tests/songs/rb1x/songs/parse.rbs")).unwrap();
+    let song = load::convert_1x(&Song1x::parse(&data).unwrap()).unwrap();
+    // cc 17 of MIDI track 3 (303 2): controller 3, at tick 24 x time
+    let t3 = &song.tracks[2];
+    assert_eq!((t3[0].tick, t3[0].ctrl, t3[0].value), (72, 3, 107));
+    assert_eq!(song.tracks[3].len(), 0, "{:?}", song.tracks[3]);
+}
+
 #[test]
 fn equals_rb1x_py() {
     let dir = std::env::temp_dir().join(format!("rb1x_messages_{}", std::process::id()));
@@ -89,40 +152,7 @@ fn equals_rb1x_py() {
         let data = song(seed);
         let path = dir.join(format!("{seed}.rbs"));
         std::fs::write(&path, &data).unwrap();
-        let ours = load::load_1x(&Song1x::parse(&data).unwrap())
-            .unwrap()
-            .messages(0);
-        let out = python::python()
-            .arg("-c")
-            .arg(
-                "import os, struct, sys\n\
-                 sys.path.insert(0, os.path.join(sys.argv[1], 'tools'))\n\
-                 import rb1x\n\
-                 m = rb1x.read_song(sys.argv[2]).load_messages()\n\
-                 sys.stdout.buffer.write(struct.pack('<I', len(m)) + \
-                 b''.join(struct.pack('<I', len(x)) + x for x in m))\n",
-            )
-            .arg(root())
-            .arg(&path)
-            .output()
-            .expect("cannot run the rb1x dump");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let b = out.stdout;
-        let u = |p: usize| u32::from_le_bytes(b[p..p + 4].try_into().unwrap()) as usize;
-        let mut theirs = Vec::new();
-        let mut p = 4;
-        for _ in 0..u(0) {
-            theirs.push(b[p + 4..p + 4 + u(p)].to_vec());
-            p += 4 + u(p);
-        }
-        assert_eq!(ours.len(), theirs.len(), "seed {seed}: message count");
-        for (i, (a, t)) in ours.iter().zip(&theirs).enumerate() {
-            assert!(a == t, "seed {seed}: message {i} differs");
-        }
+        let ours = assert_equals_rb1x_py(&path, &format!("seed {seed}"));
         // the 303 #1 buffer flushed mid-walk
         assert!(ours.iter().filter(|m| m[2] == 37 && m[3] == 1).count() >= 2);
     }

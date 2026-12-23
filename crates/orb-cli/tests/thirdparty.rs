@@ -8,8 +8,8 @@
 //! - `ORB_THIRDPARTY_SONGS_DIR`: a folder of songs (every file under it, recursively, whose name
 //!   contains `.rbs` in any case), for the `songs` test.
 //!
-//! Run it in release, with the summary shown (`songs` renders over 1200 songs on all cores: about
-//! 2 minutes):
+//! Run it with the summary shown (`songs` renders over 6000 songs on all cores: about 9
+//! minutes):
 //!
 //! ```text
 //! ORB_THIRDPARTY_MODS_DIR=~/rb-mods/mods ORB_THIRDPARTY_SONGS_DIR=~/rb-songs/songs \

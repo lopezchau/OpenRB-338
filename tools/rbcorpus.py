@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """The reference corpus under tests/refs: capture, re-capture and verification.
 
-    tools/rbcorpus.py capture diag|shipped [NAME...]     render with rbhost, write FLACs + manifest
+    tools/rbcorpus.py capture diag|shipped|rb1x [NAME...]  render with rbhost, write FLACs + manifest
     tools/rbcorpus.py capture mod [NAME...]              the shipped songs that name a mod (below)
     tools/rbcorpus.py capture-app [--set app|modapp] --app-dir DIR --fit-dir DIR... [--hash-only] NAME...
                                                          import app exports (FLAC) + fitted N
@@ -17,6 +17,9 @@ Sets (tests/refs/manifest.json is the source, MANIFEST.md is generated from it):
   shipped  tests/songs/shipped/*.rbs that use the built-in mod "Standard ReBirth" (not the two
            pattern-mode Default Songs; the songs with other mods need the RBM work, task-031);
            sha256 + frames only
+  rb1x     tests/songs/rb1x/songs/*.rbs, the generated ReBirth 1.x songs (tests/songs/rb1x/build.py;
+           task-388), rbhost with tools/rb1x.py's messages at --idle-blocks 0 and the built-in kit;
+           FLAC in tests/refs/rb1x/
   mod      the 8 shipped songs that name another mod than the built-in one, rbhost at the same N with
            the mod loaded (message 55: tools/rbm.py, key table from the user's RB20FUL.DAT); sha256 +
            frames only. The entry records the mod: name, file name, sha256 and size of the .rbm (the
@@ -49,10 +52,12 @@ SONGS = {"diag": os.path.join(ROOT, "tests", "songs", "diag", "songs"),
          "shipped": os.path.join(ROOT, "tests", "songs", "shipped"),
          "mod": os.path.join(ROOT, "tests", "songs", "shipped"),
          "modapp": os.path.join(ROOT, "tests", "songs", "shipped"),
-         "app": os.path.join(ROOT, "tests", "songs", "diag", "songs")}
-SETS = ["diag", "shipped", "mod", "app", "modapp"]
+         "app": os.path.join(ROOT, "tests", "songs", "diag", "songs"),
+         "rb1x": os.path.join(ROOT, "tests", "songs", "rb1x", "songs")}
+SETS = ["diag", "shipped", "mod", "app", "modapp", "rb1x"]
 MOD_ID = 412                 # the id rbhost gives a loaded mod (any value; run.py --mod-id)
 IDLE_BLOCKS = 9088
+RB1X_IDLE_BLOCKS = 0         # as the third-party songs manifest renders 1.x songs (docs/rbm.md 11.5)
 # The mod entries need the mod loading of the commit that adds them (rbsmsg/run/fit, task-031), which
 # is not in the tool_commit (the last commit before it that touched the tool).
 TOOL_CHANGE = "task-031"
@@ -82,7 +87,7 @@ def load():
         "note": "diag and shipped are rbhost renders at one fixed idle count (any fixed N is valid: "
                 "the engine takes N as a parameter); app entries are the original app's exports "
                 "(docs/export_state.md 11.5) with the N that rbhost needs to reproduce each",
-    }, "diag": {}, "shipped": {}, "mod": {}, "app": {}, "modapp": {}}
+    }, "diag": {}, "shipped": {}, "mod": {}, "app": {}, "modapp": {}, "rb1x": {}}
 
 
 def save(m):
@@ -186,6 +191,7 @@ def cmd_capture(a):
     names = names_of(set_, a.names)
     work = a.work
     today = datetime.date.today().isoformat()
+    idle = RB1X_IDLE_BLOCKS if set_ == "rb1x" else IDLE_BLOCKS
     sc, recs = {}, {}
     if set_ == "mod":
         groups = {}
@@ -196,19 +202,19 @@ def cmd_capture(a):
             sc.update(render([song_path(set_, n) for n in ns], IDLE_BLOCKS, work, extra))
             recs.update({n: rec for n in ns})
     else:
-        sc = render([song_path(set_, n) for n in names], IDLE_BLOCKS, work)
+        sc = render([song_path(set_, n) for n in names], idle, work)
     for n in names:
         s = sc[n]
         e = {"song": os.path.relpath(song_path(set_, n), ROOT),
              "song_sha256": s["song_sha256"],
              "tool": "rbhost", "tool_commit": git_commit(), "rbhost_sha256": s["rbhost_sha256"],
-             "idle_blocks": IDLE_BLOCKS, "captured": today,
+             "idle_blocks": idle, "captured": today,
              "wav_sha256": s["wav_sha256"], "frames": s["frames"]}
         if n in recs:
             e["mod"] = recs[n]
             e["tool_change"] = TOOL_CHANGE
-        if set_ == "diag":
-            flac = os.path.join(REFS, "diag", n + ".flac")
+        if set_ in ("diag", "rb1x"):
+            flac = os.path.join(REFS, set_, n + ".flac")
             flac_encode(os.path.join(work, n + ".wav"), flac)
             e["flac"] = os.path.relpath(flac, REFS)
             e["flac_sha256"] = sha(flac)
@@ -371,12 +377,15 @@ def write_md(m):
          " references (`tools/rbcorpus.py recapture diag`).",
          "- Not in the corpus: the two pattern-mode Default Songs (cannot be exported, `docs/test_machine.md`"
          " section 8).",
-         "- Re-capture: `tools/rbcorpus.py recapture [diag|shipped|mod|app|modapp] [NAME...]`;"
+         "- rb1x (task-388): the generated ReBirth 1.x songs of `tests/songs/rb1x/` (`build.py`), rbhost"
+         " with `tools/rb1x.py`'s messages at `--idle-blocks 0` and the built-in kit, FLAC references.",
+         "- Re-capture: `tools/rbcorpus.py recapture [diag|shipped|mod|app|modapp|rb1x] [NAME...]`;"
          " FLAC check: `tools/rbcorpus.py check-flac`.", ""]
     for set_, title in (("diag", "Diagnostic songs (rbhost)"), ("shipped", "Shipped songs (rbhost, hash only)"),
                         ("app", "App exports (cross-check of rbhost)"),
                         ("mod", "Shipped songs with a mod (rbhost, hash only)"),
-                        ("modapp", "App exports of mod songs (cross-check of the key table)")):
+                        ("modapp", "App exports of mod songs (cross-check of the key table)"),
+                        ("rb1x", "Generated ReBirth 1.x songs (rbhost)")):
         ents = m[set_]
         if not ents:
             continue
@@ -411,7 +420,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
-    c.add_argument("set", choices=["diag", "shipped", "mod"])
+    c.add_argument("set", choices=["diag", "shipped", "mod", "rb1x"])
     c.add_argument("names", nargs="*")
     c.add_argument("--work", required=True)
     c.set_defaults(f=cmd_capture)

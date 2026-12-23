@@ -233,7 +233,7 @@ enum Cmd {
         #[arg(long, value_name = "PATH")]
         manifest: Option<PathBuf>,
         /// With --manifest: the sets to compare, comma-separated (default diag,app,shipped,
-        /// plus mod,modapp when a mod folder is given with --mod-dir or ORB_MOD_DIR).
+        /// rb1x, plus mod,modapp when a mod folder is given with --mod-dir or ORB_MOD_DIR).
         #[arg(long = "set", value_name = "SET", value_delimiter = ',')]
         sets: Vec<String>,
         /// The idle 64-frame blocks before the export, as in render. Default: each manifest

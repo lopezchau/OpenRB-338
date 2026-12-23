@@ -3014,38 +3014,33 @@ fn a_1x_song_with_unsorted_imports_saves_and_reopens_the_same() {
     assert!(h2.app.errors.is_empty(), "{:?}", h2.app.errors);
 }
 
-/// task-125, gated on `ORB_THIRDPARTY_SONGS_DIR` (the user's songs, read in place): every ReBirth
-/// 1.x song of the folder saves (the composed song writes), and Razor Topz.RBS, the song of the
-/// report, also after a change to Pitch Black Edition 2.0 (`PBE2.rbm`, recrypted from the CD
-/// image by `orb-testkit`).
+/// task-125, task-388: every generated 1.x song (`tests/songs/rb1x`) saves (the composed song
+/// writes), reopens with the import's tracks and plays as the import does; one of them also after
+/// a change to Pitch Black Edition 2.0 (`PBE2.rbm`, recrypted from the CD image by
+/// `orb-testkit`, so that part needs `ORB_CD_ISO`).
 #[test]
-fn every_1x_song_of_the_collection_saves() {
-    let Some(dir) = orb_testkit::thirdparty_songs() else {
-        return;
-    };
+fn every_generated_1x_song_saves_and_reopens() {
+    let dir = root().join("tests/songs/rb1x/songs");
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        // the rule of `crates/orb-cli/tests/thirdparty.rs` (a name like "x.rbs copy" counts)
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .is_some_and(|f| f.to_string_lossy().to_lowercase().contains(".rbs"))
-        })
         .collect();
     paths.sort();
+    assert_eq!(paths.len(), 13, "{}", dir.display());
     let tmp = tempfile::tempdir().unwrap();
     let saved = tmp.path().join("saved.rbs");
-    let mut h = Harness::new();
-    let mut h2 = Harness::new();
-    h.app.settings.startup_sound = false;
-    h2.app.settings.startup_sound = false;
-    let mut n = 0;
+    let play = |h: &mut Harness| {
+        h.app.panel.press("transport.play", 0.0);
+        h.frame(vec![]);
+        h.calls(200)
+    };
     for p in &paths {
-        let bytes = std::fs::read(p).unwrap();
-        if !rbs::rb1x::is_1x(&bytes) {
-            continue;
-        }
+        assert!(rbs::rb1x::is_1x(&std::fs::read(p).unwrap()), "{p:?}");
+        // a new pair for each song, so that the two play from the same engine state
+        let mut h = Harness::new();
+        let mut h2 = Harness::new();
+        h.app.settings.startup_sound = false;
+        h2.app.settings.startup_sound = false;
         h.open(p);
         h.app.save_to(&saved);
         assert!(
@@ -3066,32 +3061,26 @@ fn every_1x_song_of_the_collection_saves() {
                 p.display()
             );
         }
-        n += 1;
+        let out = play(&mut h);
+        assert!(out.iter().any(|&x| x != 0), "{}: silent", p.display());
+        // 808 step values 2 and 3, which only a made-up 1.x song holds, are sent as they are by
+        // the 1.x import but read as `!= 0` by the 4.x load (docs/song_load.md 12.4), so that
+        // song's saved copy may sound different (task-389)
+        if !p.ends_with("808_values.rbs") {
+            assert!(
+                play(&mut h2) == out,
+                "{}: the saved song plays differently",
+                p.display()
+            );
+        }
     }
-    eprintln!("{n} 1.x songs save and reopen with their tracks");
-    assert!(n > 0, "no 1.x song in {}", dir.display());
 
-    let razor = dir.join("Razor Topz.RBS");
-    if !razor.exists() {
-        return;
-    }
-    // the song of the report: saved without the mod change, it plays as the import does
-    h.open(&razor);
-    h.app.save_to(&saved);
-    h2.open(&saved);
-    let play = |h: &mut Harness| {
-        h.app.panel.press("transport.play", 0.0);
-        h.frame(vec![]);
-        h.calls(200)
-    };
-    let out = play(&mut h);
-    assert!(out.iter().any(|&x| x != 0), "Razor Topz is silent");
-    assert_eq!(play(&mut h2), out, "the saved Razor Topz plays differently");
-    // and with the mod change of the report
     let Some(pbe2) = mod_file("PBE2.rbm") else {
         return;
     };
-    h.open(&razor);
+    let mut h = Harness::new();
+    h.app.settings.startup_sound = false;
+    h.open(&dir.join("303_pair.rbs"));
     h.app.command(Cmd::UseKit(Kit::Mod(pbe2)));
     assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
     h.app.save_to(&saved);

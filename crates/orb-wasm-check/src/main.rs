@@ -13,11 +13,11 @@
 //! identical. A summary goes to stderr, so stdout holds only the lines.
 //!
 //! ```text
-//! orb-wasm-check [--root DIR] [--set diag,app,shipped] [--mod-dir DIR]
+//! orb-wasm-check [--root DIR] [--set diag,app,shipped,rb1x] [--mod-dir DIR]
 //! ```
 //!
 //! `--root` is the workspace root (the manifest's paths are relative to it; default `.`), `--set`
-//! the manifest sets (default `diag,app,shipped`, the ones that need no external input), and
+//! the manifest sets (default `diag,app,shipped,rb1x`, the ones that need no external input), and
 //! `--mod-dir` the folder of the recrypted shipped mods that the sets `mod` and `modapp` need.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// The sets that need no external input.
-const DEFAULT_SETS: &str = "diag,app,shipped";
+const DEFAULT_SETS: &str = "diag,app,shipped,rb1x";
 
 #[derive(Debug, PartialEq)]
 struct Args {
@@ -94,10 +94,15 @@ fn render(ctx: &Ctx, e: &Value) -> Result<(usize, String), String> {
         .root
         .join(e["song"].as_str().ok_or("entry without song")?);
     let data = read(&song_path)?;
-    let parsed =
-        rbs::Song::parse(&data).map_err(|err| format!("{}: {err}", song_path.display()))?;
-    let song = orb_engine::load::convert(&parsed)
-        .map_err(|err| format!("{}: {err:?}", song_path.display()))?;
+    let bad = |err: String| format!("{}: {err}", song_path.display());
+    // the set `rb1x` holds ReBirth 1.x songs, which are MIDI files
+    let song = if rbs::rb1x::is_1x(&data) {
+        let parsed = rbs::rb1x::Song1x::parse(&data).map_err(|e| bad(e.to_string()))?;
+        orb_engine::load::convert_1x(&parsed).map_err(|e| bad(format!("{e:?}")))?
+    } else {
+        let parsed = rbs::Song::parse(&data).map_err(|e| bad(e.to_string()))?;
+        orb_engine::load::convert(&parsed).map_err(|e| bad(format!("{e:?}")))?
+    };
     let set = match e["mod"]["file"].as_str() {
         None => ctx.builtin.clone(),
         Some(file) => {
@@ -236,7 +241,7 @@ mod tests {
             args(&[]).unwrap(),
             Args {
                 root: ".".into(),
-                sets: vec!["diag".into(), "app".into(), "shipped".into()],
+                sets: vec!["diag".into(), "app".into(), "shipped".into(), "rb1x".into()],
                 mod_dir: None
             }
         );

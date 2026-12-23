@@ -126,6 +126,9 @@ fn every_corpus_pattern_round_trips() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/songs");
     let mut songs = Vec::new();
     songs_in(&root, &mut songs);
+    // the generated 1.x song with 808 step values 2 and 3, which the pattern text has no form for
+    // (tests/songs/rb1x/build.py; task-389)
+    songs.retain(|p| !p.ends_with("rb1x/songs/808_values.rbs"));
     assert!(songs.len() > 100, "{} songs", songs.len());
     let mut h = Harness::new();
     let (mut patterns, mut bad_length) = (0, 0);

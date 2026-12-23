@@ -1,11 +1,12 @@
 //! `orb to-json` and `orb from-json` (task-319, docs/song_json.md).
 //!
-//! - The round trip: every song of `tests/songs` (the corpus, RBS 4.x) and, with
-//!   `ORB_THIRDPARTY_SONGS_DIR` set, every song of that folder (RBS 4.x and ReBirth 1.x) goes
-//!   through to-json and from-json; the RBS 4.2 song it gives must load into the same engine state,
-//!   render to the same samples and show the same `orb info` (the format aside), and its document
-//!   must validate against `schema/song-v1.json`. The gated run renders thousands of songs on all
-//!   cores (run it in release with `--nocapture` for the counts):
+//! - The round trip: every song of `tests/songs` (the corpus: RBS 4.x and the generated 1.x songs,
+//!   but for `flush`, whose events past bar 1000 to-json refuses, and the 808 step values 2 and 3
+//!   of `808_values`, task-389) and, with `ORB_THIRDPARTY_SONGS_DIR` set, every song of that folder
+//!   (RBS 4.x and ReBirth 1.x) goes through to-json and from-json; the RBS 4.2 song it gives must
+//!   load into the same engine state, render to the same samples and show the same `orb info` (the
+//!   format aside), and its document must validate against `schema/song-v1.json`. The gated run
+//!   renders thousands of songs on all cores (run it in release with `--nocapture` for the counts):
 //!
 //!   ```text
 //!   ORB_THIRDPARTY_SONGS_DIR=~/rb-songs/songs cargo test --release -p orb-cli --test songjson \
@@ -154,7 +155,16 @@ fn facts_of(parsed: &Parsed, song: &EngineSong) -> SongFacts {
 
 /// One song's round trip; `Ok` with whether it was rendered.
 fn round_trip(path: &Path, v: &Validator, r: Option<&mut Renderer>) -> Result<(), String> {
-    let orig = read_song(path).map_err(|e| format!("read: {}", e.1))?;
+    let mut orig = read_song(path).map_err(|e| format!("read: {}", e.1))?;
+    if path.ends_with("rb1x/songs/808_values.rbs") {
+        // a document has only "." and "x" for an 808 step, so this song's values 2 and 3 become 1
+        // (task-389): compare everything else
+        for p in &mut orig.song.tr808.patterns {
+            for x in p.steps.iter_mut().flatten() {
+                *x = (*x).min(1);
+            }
+        }
+    }
     let text = songjson::to_json(path).map_err(|e| format!("to-json: {}", e.1))?;
     v.song(&text).map_err(|e| format!("schema: {e}"))?;
     let song =
@@ -273,6 +283,11 @@ fn run_all(songs: &[PathBuf], render: bool) -> (Vec<String>, BTreeMap<String, us
 fn every_corpus_song_round_trips() {
     let mut songs = Vec::new();
     songs_under(&root().join("tests/songs"), &mut songs);
+    let all = songs.len();
+    // a generated 1.x song holds events past bar 1000 on purpose, which to-json refuses
+    // (tests/songs/rb1x/build.py)
+    songs.retain(|p| !p.ends_with("rb1x/songs/flush.rbs"));
+    assert_eq!(songs.len() + 1, all);
     // the songs of the corpus manifest are all among them
     let m: Value =
         serde_json::from_slice(&std::fs::read(root().join("tests/refs/manifest.json")).unwrap())
@@ -281,14 +296,18 @@ fn every_corpus_song_round_trips() {
         for e in set.as_object().unwrap().values() {
             if let Some(s) = e.get("song").and_then(Value::as_str) {
                 let p = root().join(s);
-                assert!(songs.iter().any(|x| x == &p), "{s}");
+                let held = p.ends_with("flush.rbs");
+                assert!(held || songs.iter().any(|x| x == &p), "{s}");
             }
         }
     }
     let (fails, counts) = run_all(&songs, true);
     println!("tests/songs: {counts:?}");
     assert!(fails.is_empty(), "{}", fails.join("\n"));
-    assert_eq!(counts.get("4.x equal"), Some(&songs.len()));
+    // the corpus is RBS 4.x, but for the generated 1.x songs
+    let (new, old) = (counts.get("4.x equal"), counts.get("1.x equal"));
+    assert_eq!(old, Some(&12));
+    assert_eq!(new.unwrap_or(&0) + old.unwrap_or(&0), songs.len());
 }
 
 #[test]

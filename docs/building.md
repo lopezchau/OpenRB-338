@@ -580,7 +580,7 @@ equal|DIFF`, the last word against the entry's `wav_sha256`), renders as `corpus
 recrypted mod), in parallel natively and one song after another on wasm (no threads). The script
 requires the two outputs to be identical and every line `equal`; exit 1 otherwise.
 
-- The sets: `diag`, `app` and `shipped` (176 songs, the built-in kit, no external input). With
+- The sets: `diag`, `app`, `shipped` and `rb1x` (189 songs, the built-in kit, no external input). With
   `ORB_CD_ISO` set also `mod` and `modapp` (11 songs): the script recrypts the CD's four shipped
   mods into a temporary folder (`orb mod recrypt --iso`) first.
 - wasmtime: no install. The script downloads the pinned release (wasmtime 51.0.0, the asset of

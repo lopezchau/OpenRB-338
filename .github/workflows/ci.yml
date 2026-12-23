@@ -129,7 +129,7 @@ jobs:
   wasm:
     # The web engine (task-169, docs/building.md "The wasm build"): orb-engine, rbs and rbm build
     # for wasm32-unknown-unknown, and the corpus sets that need no external input (diag, app,
-    # shipped) render under wasmtime (wasm32-wasip1) with the SHA-256s of the native renders
+    # shipped, rb1x) render under wasmtime (wasm32-wasip1) with the SHA-256s of the native renders
     # (scripts/wasm-check.sh; it fetches the pinned wasmtime by SHA-256). Both targets come from
     # rust-toolchain.toml.
     name: wasm32 build and wasm-vs-native renders

@@ -1099,7 +1099,10 @@ the packers of section 4 (same layouts):
    controllers 2..28 = `p[16..42]`, the tom tunings 10, 13, 16 (`p[24]`, `p[27]`, `p[30]`) through
    `v/2 + 64`. Lengths as the 303's. Pattern q is 64 bytes at `p + 48 + 64q`, unpacked by
    `sub_43285C` into 256 two-bit values (high bits first); step s of instrument column i is value
-   `s + 16i`, sent as it is (0..3; the collection has only 0 and 1).
+   `s + 16i`, sent as it is (0..3; the collection had only 0 and 1). The RBS 4.x load reads an
+   808 step as `!= 0` (`sub_432F8D`), so a 2 or a 3 of a 1.x song does not survive a save and a
+   reopen: the generated `808_values` song, which the DLL renders as orb does with its 2s and 3s,
+   plays differently from its saved copy in orb. Whether to change that: task-389.
 8. **TR-909** `4/74 {0, 0}` and no data block: DLL sub 74 (`sub_1002B8E0`'s table at 0x101542F0,
    entry 0x1002BF12) stores the live byte `+0x1891 + ctrl` and calls the record hook
    `sub_10012BC0`, so with record off it is slot 11 with controller 0: the live 909 enabled byte
@@ -1126,15 +1129,21 @@ order above, then the 909's controller 0 = 0, then the tracks (in the buffers' o
 `Loaded::order` keeps for the message stream). A song the exe would refuse (format other than 1,
 version below 3.1, a bad sysex, no sysex) or one that reaches OB-15 is an error.
 
-- The env-gated `crates/orb-cli/tests/thirdparty.rs` renders every 1.x song of the collection and
-  compares `load_1x`'s message stream with `tools/rb1x.py`'s: 129 of 129 render, 129 equal
-  (`crates/orb-engine/tests/rb1x_messages.rs` does the same on synthetic songs).
+- The reference corpus set `rb1x` (task-388): 13 generated 1.x songs, 3.1 and 3.2
+  (`tests/songs/rb1x/`, `build.py`; its README lists what each covers), rbhost renders at idle 0
+  with the built-in kit. `crates/orb-cli/tests/rb1x_corpus.rs` requires `orb render` to equal
+  them and `crates/orb-engine/tests/rb1x_messages.rs` requires `load_1x`'s message stream to
+  equal `tools/rb1x.py`'s on them and on synthetic songs. Neither needs an external input.
+
+The checks on the collection's 1.x songs, made before the user converted them to RBS 4.2
+(2026-12-08):
+
 - rbhost (the original DLL fed `tools/rb1x.py`'s messages, idle 0) against `orb render
   --idle-blocks 0`: **129 of 129 equal** byte for byte (`tools/rbhost/hashcmp.py`, the WAV
   sha256 taken on the machine, 2026-10-27; the per-song hashes are in the task-060 notes), the
   two pattern-mode songs included (rbhost exports them; the app cannot). Since task-129 the
-  gated test pins this: all 426 1.x songs of the recursive collection render equal to rbhost
-  (`tests/refs/thirdparty_songs.json`, `docs/rbm.md` 11.5).
+  gated test pinned this while the collection held 1.x songs (up to 909 of them, all equal to
+  rbhost; `docs/rbm.md` 11.5).
 - The app itself (a copy of the installation, `tools/rb_export.py --app-dir --restore-prf
   --startup-sound off`) exported 11 song-mode 1.x songs (Razor Topz, Eternal Darkness, i feel
   love, Virus 303, MagneticFields, Galaxy Defender, pre2, DISFUNKT (3.2.0), Venom Surf, speed,
@@ -1201,9 +1210,9 @@ the order instead, `docs/rbm.md` 11.5). The mod does not matter:
 `compose` takes only the mod's name, and the save failed without a mod change too. Checked by
 `crates/orb-ui/tests/menu.rs`:
 - `a_1x_song_with_unsorted_imports_saves_and_reopens_the_same`: a synthetic song.
-- `every_1x_song_of_the_collection_saves`, gated on `ORB_THIRDPARTY_SONGS_DIR`: 131 files (129
-  distinct) save, and reopen with the import's lists in the order above. Razor Topz.RBS plays the
-  same, 200 engine calls, after the save, and saves after a change to Pitch Black Edition 2.0.
+- `every_generated_1x_song_saves_and_reopens`: the 13 songs of `tests/songs/rb1x` save, reopen
+  with the import's lists in the order above and, but for `808_values`, play the same, 200 engine
+  calls; one also saves after a change to Pitch Black Edition 2.0 (needs `ORB_CD_ISO`).
 
 **The song information is saved [C] (task-123).** `sub_430BA0` builds a record from the decoded
 block's bytes at 0x3160 (`sub_42FED6`, `sub_4304C5`, `sub_42FFEC`) and `strcpy`s it into the

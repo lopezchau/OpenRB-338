@@ -64,7 +64,7 @@ cd "$root"
 cargo build --release --locked -p orb-wasm-check
 cargo build --release --locked -p orb-wasm-check --target wasm32-wasip1
 
-sets=diag,app,shipped
+sets=diag,app,shipped,rb1x
 native_args=(--root "$root")
 wasm_args=(--dir "$root::/root")
 guest_args=(--root /root)

@@ -46,7 +46,8 @@ song the document came from. A ReBirth 1.x song or an older RBS file becomes an 
 
 Data that plays no part is left out: unused bytes of the file, and song events ReBirth itself
 ignores (an unknown control, a value out of range, an event after bar 1000). A value that
-plays the same as a named one is written as that name.
+plays the same as a named one is written as that name. The exception is a hand-made 1.x song
+with an 808 step value of 2 or 3, which becomes 1 and may sound different.
 
 
 2. The song document

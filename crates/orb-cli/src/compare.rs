@@ -5,7 +5,7 @@
 //! Two forms:
 //! - `orb compare SONG.rbs --reference REF.flac|REF.wav`: one song against one reference, at
 //!   `--idle-blocks` (default 9088).
-//! - `orb compare --manifest tests/refs/manifest.json [--set diag,app,shipped] [NAME...]`: the
+//! - `orb compare --manifest tests/refs/manifest.json [--set diag,app,shipped,rb1x] [NAME...]`: the
 //!   entries of a corpus manifest (all of the sets' entries when no NAME is given; a NAME is an
 //!   entry name or `set/name`), each at its own `idle_blocks` unless `--idle-blocks` is given. Song
 //!   paths are relative to the repository root (the manifest's directory's grandparent), FLAC paths
@@ -28,12 +28,12 @@ use orb_cli::{Fail, fail};
 const DEFAULT_IDLE: u32 = 9088;
 
 /// The manifest's sets, in the order they are compared.
-const SETS: &[&str] = &["diag", "app", "shipped", "mod", "modapp"];
+const SETS: &[&str] = &["diag", "app", "shipped", "rb1x", "mod", "modapp"];
 
 /// The sets compared when `--set` is not given: the last two (the mod songs) only when a mod
 /// folder was asked for with `--mod-dir` or `ORB_MOD_DIR`, as they need the .rbm files.
 fn default_sets(mods: &ModOpts) -> Vec<&'static str> {
-    let n = if mods.mod_dir_given() { SETS.len() } else { 3 };
+    let n = if mods.mod_dir_given() { SETS.len() } else { 4 };
     SETS[..n].to_vec()
 }
 

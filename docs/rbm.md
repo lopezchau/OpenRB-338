@@ -571,7 +571,7 @@ in the list (0x415A90), deletes it and shows message 500128050 (`sub_475C12`). [
 ### 11.5 Every song against rbhost: the songs manifest (task-129, 2026-10-29)
 
 The collection moved to `~/rb-songs/songs` (songs, read recursively: the top level and the
-`CaveysRebirthStuff` archive) and `~/rb-mods/mods` (394 recrypted mods since 2026-12-01; 326 on 2026-11-26; 324 on 2026-11-25; 320 on 2026-10-31; 311 on
+`CaveysRebirthStuff` archive) and `~/rb-mods/mods` (395 recrypted mods since 2026-12-04; 394 since 2026-12-01; 326 on 2026-11-26; 324 on 2026-11-25; 320 on 2026-10-31; 311 on
 2026-10-30; 171 on 2026-10-29, after the user removed DJ Turn's 8-Track.rbm; 172 before). The
 user asked (2026-10-29) that all songs be handled recursively.
 
@@ -582,7 +582,8 @@ hashed on the machine); then the skipped files with the reason. Hashes and names
 `tools/rbhost/thirdparty_songs.py --songs SONGS --mods MODS --rb20ful RB20FUL.DAT` writes it:
 - RBS songs: `rbsmsg.py`'s messages, `--idle-blocks 9088`, the mod's message 55 as `run.py --mod
   --rb20ful` builds it (the recrypted mods load in the DLL with the CD's DAT);
-- 1.x songs: `tools/rb1x.py`'s messages, idle 0, the built-in kit.
+- 1.x songs: `tools/rb1x.py`'s messages, idle 0, the built-in kit. The collection has had none
+  since 2026-12-08 (commit 3f78836 of its repository, which saved them as RBS 4.2); the tool and the test still handle them in a folder that does.
 - The mod is the first file in NTFS order (rbhost's volume; `tools/rbhost/thirdparty_songs.py`
   `ntfs_key`) whose INFO name is the GLOB's, exactly (`strcmp`, section 10); orb's own default
   differs for AXIOM (`AXIOM.rbm` by bytes, `axiom(b3).rbm` on NTFS; for dejenerate both orders
@@ -597,8 +598,13 @@ The gated `songs` test (`crates/orb-cli/tests/thirdparty.rs`) renders every list
 `orb render --idle-blocks N --mod-dir ORB_THIRDPARTY_MODS_DIR --standard-kit` and requires the
 WAV's SHA-256 to equal the manifest's; a song file of the folder the manifest does not list fails
 it, and so does a run without `ORB_THIRDPARTY_MODS_DIR` when the manifest lists a song with a
-third-party mod (3489 of them), so a green run has compared all 6489. Regenerate the manifest when
+third-party mod (4474 of them), so a green run has compared all 6493. Regenerate the manifest when
 the collection changes.
+
+**1.x songs without the collection (task-388).** The user converted the collection's 1.x songs
+to RBS 4.2 (2026-12-08, confirmed 2026-12-23), so the sound of a 1.x song is compared with the
+original's on the generated songs of the reference corpus set `rb1x` (`tests/songs/rb1x`,
+`tests/refs/rb1x`), in plain `cargo test` (`docs/song_load.md` 12.5).
 
 **Positions that wrap.** The reader adds the deltas in u32 (`docs/song_load.md` section 10), so
 huge deltas can wrap a track's positions past 2^32. The writers (`crates/rbs` `Track::build`,
@@ -682,6 +688,16 @@ in all (the two new mods are used by no song); 1877 RBS play the built-in kit, 1
   engine answers 'K', out of memory); the test only lists them, it does not check orb on them.
   909 ReBirth 1.x and 5580 RBS (4431 of 4.2, 1137 of 4.1, 12 of 4.0); 3489 RBS play a mod, 165
   mods in all.
+
+**The run of 2026-12-23 (task-388).** The folder has 6496 song files, 6496 distinct, and no
+ReBirth 1.x song. Against the manifest of 2026-12-01: 985 entries dropped (909 of them 1.x), their
+paths all still there with new content (the 1.x songs saved as RBS 4.2, and 76 other resaved
+songs), and 4 new paths; no kept entry's mod resolves differently. `thirdparty_songs.py
+--remote-dir t388` resumed from the manifest (it skips by SHA-256, refreshes the paths and drops
+the entries whose content is gone) and rendered the 989 unlisted songs, all RBS 4.2 (one permit,
+30 minutes). Result: **6493 rendered by rbhost, all equal `orb render`**; 3 skipped, the three of
+2026-12-01. 5344 of 4.2, 1137 of 4.1, 12 of 4.0; 4474 play a mod, 166 mods in all; 2019 play the
+built-in kit, 1903 of them `Standard ReBirth`.
 
 **The run of 2026-10-29.** 1242 song files (a name containing `.rbs`), 1242 distinct:
 - 426 ReBirth 1.x (built-in kit) and 813 RBS: 436 of 4.2, 369 of 4.1, 8 of 4.0. 510 RBS play a

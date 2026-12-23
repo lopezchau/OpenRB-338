@@ -590,6 +590,29 @@ mod tests {
     }
 
     #[test]
+    fn a_second_or_no_song_sysex_is_refused() {
+        let message = |s: &Song1x| match load_1x(s) {
+            Err(LoadError::Rb1x(m)) => m,
+            other => panic!("{:?}", other.err()),
+        };
+        let mut s = song(vec![]);
+        s.tracks.push(s.tracks[1].clone());
+        assert_eq!(message(&s), "a second song sysex");
+        s.tracks.truncate(1);
+        assert_eq!(message(&s), "no song sysex");
+    }
+
+    /// With no "File version" text the version is 2.0 (`sub_47D768(2, 0)`), which is refused.
+    #[test]
+    fn a_missing_version_text_is_version_2_0() {
+        let mut s = song(vec![]);
+        s.tracks[0].clear();
+        let s = Song1x::parse(&s.write()).unwrap();
+        assert_eq!(s.version, (2, 0));
+        assert!(load_1x(&s).is_err());
+    }
+
+    #[test]
     fn refusals() {
         let mut s = song(vec![vec![cc(0, 99, 1)]]);
         assert!(matches!(load_1x(&s), Err(LoadError::Rb1x(_))));
