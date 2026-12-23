@@ -8,10 +8,18 @@ a 909, with PCF filter, delay, distortion and compressor.
 **Status:** tested only in the [fm1-emu](https://github.com/joakimeriksson/fm1-emu) emulator, never on a real FM-1.
 There is no pattern saving, song mode or MIDI yet, and no binaries are published.
 
-Derived from [OpenRB-338](https://github.com/pingw33n/OpenRB-338) (commit 9baaccd), GPL-3.0-only. This is independent
-work, not endorsed by the OpenRB-338 authors or by M-VAVE. Everything added is in this folder. `crates/orb-engine`,
-`crates/rbs` and `crates/rbm` are modified copies (December 2026) of the original project's crates. The engine was moved
-to `no_std` and `f32`, with smaller tables and 4-bit samples, so it does **not** sound identical to the original.
+## Credits
+This is a derivative of [OpenRB-338](https://github.com/pingw33n/OpenRB-338) (commit 9baaccd), GPL-3.0-only.
+The engine, the reverse engineering of ReBirth and the format documentation are the work of
+**[pingw33n](https://github.com/pingw33n)** and the
+[OpenRB-338 contributors](https://github.com/pingw33n/OpenRB-338/graphs/contributors). Without that work this port would
+not exist.
+
+`crates/orb-engine`, `crates/rbs` and `crates/rbm` are modified copies (December 2026) of the original project's crates.
+The engine was moved to `no_std` and `f32`, with smaller tables and 4-bit samples, so it does **not** sound identical to
+OpenRB-338. Apart from the fork's front page, everything added is in this folder. This is independent work, not endorsed
+by the OpenRB-338 authors or by M-VAVE. The other projects it relies on are credited on the
+[front page](../.github/README.md).
 
 See [GUIDE.md](GUIDE.md) for the controls and installation.
 
