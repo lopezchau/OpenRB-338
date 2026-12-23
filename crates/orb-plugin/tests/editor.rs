@@ -36,7 +36,7 @@ use orb_ui::menu::Cmd;
 use orb_ui::pattern_editor::{Act, Flag};
 use orb_ui::settings::Settings;
 
-use common::{song_bytes, test_mod};
+use common::{named_mod, song_bytes, test_mod};
 
 /// A host that applies a parameter change at once, counts the gestures and logs its calls. At a
 /// set and at the end of a gesture the parameter must hold the user's value already.
@@ -470,10 +470,12 @@ fn the_edit_menu_has_the_standalones_items_without_shortcuts() {
         .collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "in order: {ys:?}");
     assert_eq!(h.app.edit_item("Undo").map(|i| i.1), Some(false));
-    // the standalone's Initialize items are not there: the plugin has no song mode (task-306)
+    // the standalone's Initialize items and Song Editor are not there: the plugin has no song mode
+    // (task-306)
     for t in [
         "Initialize Loop from Pattern Mode",
         "Initialize Song from Pattern Mode",
+        orb_ui::song_editor::MENU_ITEM,
     ] {
         assert!(h.app.edit_item(t).is_none(), "{t}");
     }
@@ -1268,15 +1270,15 @@ fn a_mod_from_the_mods_menu_goes_into_the_state() {
     let mut h = Harness::new(OrbParams::new());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.rbm");
-    std::fs::write(&path, test_mod()).unwrap();
+    std::fs::write(&path, named_mod("Menu Kit")).unwrap();
     h.app.use_kit(UiKit::Mod(path.clone()));
     h.frame(vec![]);
     assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
     match h.params.kit() {
-        Kit::Mod { name, .. } => assert_eq!(name, "Test Kit"),
+        Kit::Mod { name, .. } => assert_eq!(name, "Menu Kit"),
         k => panic!("{k:?}"),
     }
-    assert_eq!(h.app.doc.mod_name, "Test Kit");
+    assert_eq!(h.app.doc.mod_name, "Menu Kit");
     // the editor opened again names the mod's file
     let gui = GuiContext::new(h.host.clone());
     let app = editor_app(h.params.clone(), gui, settings());

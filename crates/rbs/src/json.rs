@@ -1568,5 +1568,6 @@ fn read_track(v: &Value, t: usize, path: &str) -> Result<Vec<Event>, JsonError> 
         .collect())
 }
 
+pub mod bars;
 #[cfg(test)]
 mod tests;

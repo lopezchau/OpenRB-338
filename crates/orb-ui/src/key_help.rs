@@ -516,6 +516,21 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
             ],
         },
         Group {
+            title: "Song Editor",
+            mode: None,
+            note: "While its window has the focus.",
+            rows: vec![
+                menu_row(is_mac, &shortcuts::CUT, "Cut the selected bars"),
+                menu_row(is_mac, &shortcuts::COPY, "Copy the selected bars"),
+                menu_row(
+                    is_mac,
+                    &shortcuts::PASTE,
+                    "Paste bars at the selection, else at the song position",
+                ),
+                row("Delete  Backspace", "Clear the selected bars", vec![]),
+            ],
+        },
+        Group {
             title: "Windows and the file browser",
             mode: None,
             note: "Listed by hand from the browser's key handler; no test checks these lines.",
@@ -804,6 +819,7 @@ mod tests {
                     "Program Synth mode, a 303 focused",
                     "Program Synth mode, a drum machine focused",
                     "Select Patterns mode",
+                    "Song Editor",
                     "Windows and the file browser",
                     "Prompts and questions",
                 ]

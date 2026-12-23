@@ -12,6 +12,8 @@
 //! standalone app's only, tasks 274 and 290),
 //! `pattern_editor_808_pos` (the same of the 808 pattern editor, task-280),
 //! `pattern_editor_909_pos` (the same of the 909 pattern editor, task-281),
+//! `song_editor_pos` (the same of the Song Editor, task-387) and `song_editor_width` (its width in
+//! points, an integer, absent until the user changes it),
 //! the keys of the audio output (`audio_driver`, `audio_device`, `audio_device_name`,
 //! `audio_sample_rate`, `audio_buffer_size`: [`AudioChoice`], Options > Audio Output, task-191),
 //! the keys of the MIDI input (`midi_input`, `midi_input_device`, `midi_channel`:
@@ -49,21 +51,22 @@
 //! (`set_songs_dir`, `set_mods_dir`, `set_last_song_dir`, `set_last_mod_dir`,
 //! `set_startup_sound`, `set_theme`, `set_pattern_editor_303_1_pos`,
 //! `set_pattern_editor_303_2_pos`, `set_pattern_editor_808_pos`,
-//! `set_pattern_editor_909_pos`, `set_randomizer`, `set_drum_randomizer`, `set_preferred_mod`),
-//! which win over the file even when the value equals what this instance last saw; a field assigned
-//! directly counts as changed when it differs from what was last read or written. The list `recent`
-//! is changed only through `note_recent` (a folder is pushed onto the file's list; a direct
-//! assignment is not merged unless nothing was noted). When the file is missing or damaged at save
-//! time, the whole in-memory copy is written, so an unrelated save never resets this instance's
-//! values to the defaults; any other read error (not "not found") makes the save fail and leaves
-//! the file and these settings alone. The result is written through a unique temporary file in
-//! the same folder and a rename, these settings are refreshed from it, and the errors are
-//! returned for the browser to show. `base`, `noted` and `dirty` are public only so a struct
-//! literal with `..Settings::default()` compiles outside the crate (its `base` is the defaults). A
-//! path that is not valid UTF-8 cannot be stored in TOML (and a lossy string would name another
-//! folder), so a save leaves it out: a `recent` entry is dropped, `songs_dir`, `mods_dir`,
-//! `last_song_dir` and `last_mod_dir` are omitted and fall back to the default. An empty
-//! `$ORB_UI_CONFIG` counts as unset. The old `ui.conf` is neither read nor deleted.
+//! `set_pattern_editor_909_pos`, `set_song_editor_pos`, `set_song_editor_width`, `set_randomizer`,
+//! `set_drum_randomizer`, `set_preferred_mod`), which win over the file even when the value equals
+//! what this instance last saw; a field assigned directly counts as changed when it differs from
+//! what was last read or written. The list `recent` is changed only through `note_recent` (a folder
+//! is pushed onto the file's list; a direct assignment is not merged unless nothing was noted).
+//! When the file is missing or damaged at save time, the whole in-memory copy is written, so an
+//! unrelated save never resets this instance's values to the defaults; any other read error (not
+//! "not found") makes the save fail and leaves the file and these settings alone. The result is
+//! written through a unique temporary file in the same folder and a rename, these settings are
+//! refreshed from it, and the errors are returned for the browser to show. `base`, `noted` and
+//! `dirty` are public only so a struct literal with `..Settings::default()` compiles outside the
+//! crate (its `base` is the defaults). A path that is not valid UTF-8 cannot be stored in TOML (and
+//! a lossy string would name another folder), so a save leaves it out: a `recent` entry is dropped,
+//! `songs_dir`, `mods_dir`, `last_song_dir` and `last_mod_dir` are omitted and fall back to the
+//! default. An empty `$ORB_UI_CONFIG` counts as unset. The old `ui.conf` is neither read nor
+//! deleted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -270,6 +273,10 @@ pub struct Settings {
     pub pattern_editor_808_pos: Option<[i32; 2]>,
     /// The same of the 909 pattern editor's window (task-281), `pattern_editor_909_pos`.
     pub pattern_editor_909_pos: Option<[i32; 2]>,
+    /// The same of the Song Editor's window (task-387), `song_editor_pos`.
+    pub song_editor_pos: Option<[i32; 2]>,
+    /// The Song Editor window's width in points, `None` until the user changes it (task-387).
+    pub song_editor_width: Option<i32>,
     /// The audio output (Options > Audio Output, task-191).
     pub audio: AudioChoice,
     /// The MIDI input (Options > MIDI Input, task-373).
@@ -328,6 +335,8 @@ pub struct Values {
     pattern_editor_303_2_pos: Option<[i32; 2]>,
     pattern_editor_808_pos: Option<[i32; 2]>,
     pattern_editor_909_pos: Option<[i32; 2]>,
+    song_editor_pos: Option<[i32; 2]>,
+    song_editor_width: Option<i32>,
     audio: AudioChoice,
     midi: MidiChoice,
     randomizer: [crate::randomizer::Settings; 2],
@@ -358,6 +367,8 @@ impl Default for Settings {
             pattern_editor_303_2_pos: None,
             pattern_editor_808_pos: None,
             pattern_editor_909_pos: None,
+            song_editor_pos: None,
+            song_editor_width: None,
             audio: AudioChoice::default(),
             midi: MidiChoice::default(),
             randomizer: Default::default(),
@@ -459,6 +470,10 @@ struct Stored<'a> {
     pattern_editor_808_pos: Option<[i32; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pattern_editor_909_pos: Option<[i32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    song_editor_pos: Option<[i32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    song_editor_width: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_driver: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -786,6 +801,11 @@ impl Settings {
         s.pattern_editor_303_2_pos = pos("pattern_editor_303_2_pos");
         s.pattern_editor_808_pos = pos("pattern_editor_808_pos");
         s.pattern_editor_909_pos = pos("pattern_editor_909_pos");
+        s.song_editor_pos = pos("song_editor_pos");
+        s.song_editor_width = table
+            .get("song_editor_width")
+            .and_then(|v| v.as_integer())
+            .and_then(|w| i32::try_from(w).ok());
         let text = |key: &str| {
             table
                 .get(key)
@@ -861,6 +881,8 @@ impl Settings {
             pattern_editor_303_2_pos: self.pattern_editor_303_2_pos,
             pattern_editor_808_pos: self.pattern_editor_808_pos,
             pattern_editor_909_pos: self.pattern_editor_909_pos,
+            song_editor_pos: self.song_editor_pos,
+            song_editor_width: self.song_editor_width,
             audio: self.audio.clone(),
             midi: self.midi.clone(),
             randomizer: self.randomizer,
@@ -914,6 +936,12 @@ impl Settings {
         }
         if set("pattern_editor_909_pos") || v.pattern_editor_909_pos != b.pattern_editor_909_pos {
             m.pattern_editor_909_pos = v.pattern_editor_909_pos;
+        }
+        if set("song_editor_pos") || v.song_editor_pos != b.song_editor_pos {
+            m.song_editor_pos = v.song_editor_pos;
+        }
+        if set("song_editor_width") || v.song_editor_width != b.song_editor_width {
+            m.song_editor_width = v.song_editor_width;
         }
         if set("audio") || v.audio != b.audio {
             m.audio = v.audio;
@@ -1055,6 +1083,19 @@ impl Settings {
         self.dirty.insert("pattern_editor_909_pos".into());
     }
 
+    /// Sets the Song Editor window's place (`song_editor_pos`, task-387); the next save writes it
+    /// whatever the file holds.
+    pub fn set_song_editor_pos(&mut self, pos: Option<[i32; 2]>) {
+        self.song_editor_pos = pos;
+        self.dirty.insert("song_editor_pos".into());
+    }
+
+    /// Sets the Song Editor window's width (`song_editor_width`, task-387), as its place.
+    pub fn set_song_editor_width(&mut self, width: Option<i32>) {
+        self.song_editor_width = width;
+        self.dirty.insert("song_editor_width".into());
+    }
+
     /// Sets the randomizer panel of the 303-`k + 1` pattern editor (`randomizer_303_1` or
     /// `randomizer_303_2`, task-379); the next save writes it whatever the file holds.
     pub fn set_randomizer(&mut self, k: usize, r: crate::randomizer::Settings) {
@@ -1131,6 +1172,8 @@ impl Settings {
             pattern_editor_303_2_pos: m.pattern_editor_303_2_pos,
             pattern_editor_808_pos: m.pattern_editor_808_pos,
             pattern_editor_909_pos: m.pattern_editor_909_pos,
+            song_editor_pos: m.song_editor_pos,
+            song_editor_width: m.song_editor_width,
             audio_driver: m.audio.driver.as_deref(),
             audio_device: m.audio.device.as_deref(),
             audio_device_name: m.audio.device_name.as_deref(),
@@ -1175,6 +1218,8 @@ impl Settings {
         self.pattern_editor_303_2_pos = m.pattern_editor_303_2_pos;
         self.pattern_editor_808_pos = m.pattern_editor_808_pos;
         self.pattern_editor_909_pos = m.pattern_editor_909_pos;
+        self.song_editor_pos = m.song_editor_pos;
+        self.song_editor_width = m.song_editor_width;
         self.audio = m.audio.clone();
         self.midi = m.midi.clone();
         self.randomizer = m.randomizer;

@@ -706,6 +706,7 @@ impl App {
             saved,
             guess: vec2(480.0, 340.0),
             keep: !plugin,
+            width: None,
         };
         let out = frame::show_window(ctx, spec, &mut win, |ui| {
             panel::beside(

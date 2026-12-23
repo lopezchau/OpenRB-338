@@ -103,10 +103,16 @@ pub fn host_with(
 /// A third-party mod for the tests: the standard mod renamed "Test Kit", with the 808's bass
 /// drum and first snare swapped, and the 909's.
 pub fn test_mod() -> Vec<u8> {
+    named_mod("Test Kit")
+}
+
+/// [`test_mod`] under another name. The plugin knows a mod's file by the mod's bytes, for the
+/// whole process, so a test that checks the file's path needs a mod of its own.
+pub fn named_mod(name: &str) -> Vec<u8> {
     let r = rbm::Rbm::parse(rbm::standard::EMBEDDED.to_vec()).unwrap();
     let t = rbm::KeyTable::embedded(&r).unwrap();
     let mut u = rbm::pack::unpack(&r, &t).unwrap();
-    u.manifest.info.name = "Test Kit".into();
+    u.manifest.info.name = name.into();
     u.manifest.info_raw = None;
     let at = |name: &str| {
         u.manifest

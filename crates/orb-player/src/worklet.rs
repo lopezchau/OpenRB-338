@@ -120,7 +120,10 @@ impl Host {
             ToWorklet::Command(c) => {
                 self.steps += usize::from(matches!(
                     c,
-                    Command::InitSong(_) | Command::InitLoop(_) | Command::RecordPass(_)
+                    Command::InitSong(_)
+                        | Command::InitLoop(_)
+                        | Command::RecordPass(_)
+                        | Command::Bars(..)
                 ));
                 self.backlog.push_back(c);
             }

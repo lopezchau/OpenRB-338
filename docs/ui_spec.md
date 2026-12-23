@@ -1143,7 +1143,9 @@ read, and what it leaves out.
   but not while the browser, the prompt or the error box is open. Edit > Paste Pattern asks for
   the system clipboard
   (`ViewportCommand::RequestPaste`), so it takes the path of Ctrl/Cmd+V. A press on an open menu
-  or a window over the panel does not move the row focus (`App::focus_click`).
+  or a window over the panel does not move the row focus (`App::focus_click`). While the Song
+  Editor has the focus (section 29) the Cut, Copy and Paste events are its own, but the Edit
+  menu's items stay the pattern's (`App::menu_paste` marks the Paste event the menu asked for).
 - **The pattern on the clipboard** (task-287, task-319; `crates/orb-ui/src/pattern_json.rs`
   over `crates/rbs/src/json.rs`, `clipboard.rs`; `docs/song_json.md` section 7).
   - **Copy** writes the text with `ctx.copy_text` at the end of the frame (eframe and
@@ -1161,7 +1163,8 @@ read, and what it leaves out.
     clipboard (`tests/pattern_clipboard.rs`).
   - **Refusals**: nothing is written, and the status line says "The clipboard holds no
     pattern" (no JSON, or JSON that is neither a pattern document nor a bare pattern object:
-    the clipboard holds something else; the version 1 text of task-287 is such, the user's
+    the clipboard holds something else; the Song Editor's bars are named, "The clipboard holds song
+    bars, not a pattern"; the version 1 text of task-287 is such, the user's
     decision of 2026-11-30: no compatibility), "The clipboard holds a 909 pattern" (a valid
     pattern of another device: a 303 pattern pastes into either 303 row, an 808 or a 909 only
     into its own), or "The clipboard's pattern is not valid: <path>: <reason>" (another
@@ -1302,7 +1305,8 @@ starts with it open. The panel takes no key or click while a browser is open. Th
   Classic / Modern, section 21; another value is skipped; the removed Theme Viewer's
   `theme_viewer_filter` of an older file is ignored and dropped at the next save, task-267),
   the pattern editors' places `pattern_editor_303_1_pos`, `pattern_editor_303_2_pos`,
-  `pattern_editor_808_pos` and `pattern_editor_909_pos` (sections 23 to 25), the audio output keys `audio_driver`,
+  `pattern_editor_808_pos` and `pattern_editor_909_pos` (sections 23 to 25), the Song Editor's
+  `song_editor_pos` and `song_editor_width` (section 29), the audio output keys `audio_driver`,
   `audio_device`, `audio_device_name`, `audio_sample_rate` and `audio_buffer_size` (section 18, task-191) and the table `preferred_mods` (section 18) at
   `$ORB_UI_CONFIG`, else (Windows) `OpenRB-338.toml` next to the program while the marker file
   `OpenRB-338.portable` is there (portable mode, task-289 and task-295, docs/building.md; turned
@@ -1360,6 +1364,7 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 | Edit | 303-1 Pattern Editor..., 303-2 Pattern Editor... (Ctrl+E, Cmd+E) | after a separator: opens the floating pattern editor of that 303 on its selected pattern, or brings it to the front and switches it to that pattern (section 23, tasks 274 and 290); disabled without a song; a plugin's Edit menu has every Edit item, with no shortcut texts (section 20) |
 | Edit | 808 Pattern Editor... (Ctrl+E, Cmd+E) | under the 303s': opens the floating 808 pattern editor on the TR-808's active pattern, or brings it to the front and switches it to that pattern (section 24, task-280); disabled without a song. Ctrl/Cmd+E opens the focused row's editor, so the menu writes its text on the item the key opens now: the 303-1's or the 303-2's with that 303 focused, the 808's with the 808 focused, the 909's with the 909 focused (tasks 280, 281 and 290) |
 | Edit | 909 Pattern Editor... (Ctrl+E, Cmd+E) | under the 808's: opens the floating 909 pattern editor on the TR-909's active pattern, or brings it to the front and switches it to that pattern (section 25, task-281); disabled without a song; the shortcut text is on it with the TR-909 focused |
+| Edit | Song Editor... (no shortcut) | after a separator: opens the Song Editor's window or brings it to the front (section 29, task-387); enabled only with a song in song mode, as the Initialize items; not in a plugin's Edit menu |
 | View | Classic, Modern | two radio items directly in View, no submenu (the user's review of task-267, 2026-11-21): a radio choice of the main window's skin: Modern (the SVG panel, the default) or Classic (the original's panel from the kit's bitmaps, section 21); saved in the settings file at once (`theme`, section 17) and taken by the next run; the standalone app's only, a plugin's editor has no View menu (task-267) |
 | Mods | Standard ReBirth, a mod per file, Choose File... | the song's kit, checked (below) |
 | Mods | Refresh List | reads the Mods folder again (the list cache, below; task-101); directly after "Choose File..." with a separator after it, so the two form one group (task-118); the status line then says "Mod list refreshed: N mods in <folder> (+a, -b)" (what changed against the previous list, by file), a read error of the folder goes to the error message box (section 18.0) |
@@ -2183,7 +2188,7 @@ The VST3 plugin (`docs/plugin.md` section 10) shows this panel, drawn by the sam
   303-1 Pattern Editor... and 303-2 Pattern Editor... (section 23), 808 Pattern Editor...
   (section 24) and 909 Pattern Editor... (section 25), in the same order, with the same names
   and the same behavior (the target pattern of section 18 too), but no
-  shortcut texts (the user's review of task-274, rounds 2 and 3). **The one exception**: the standalone's Initialize Loop and Initialize Song from Pattern Mode, and the separator after them, are not in it, since the plugin has no song mode (the user's decision of 2026-11-25, task-306; `crates/orb-plugin/tests/editor.rs` `the_edit_menu_has_the_standalones_items_without_shortcuts`). Undo and Redo are
+  shortcut texts (the user's review of task-274, rounds 2 and 3). **The exceptions**: the standalone's Initialize Loop and Initialize Song from Pattern Mode, Song Editor... (section 29) and their separators are not in it, since the plugin has no song mode (the user's decision of 2026-11-25, task-306; `crates/orb-plugin/tests/editor.rs` `the_edit_menu_has_the_standalones_items_without_shortcuts`). Undo and Redo are
   named after the change ("Undo Edit Pattern"). The history (section 18) is the instance's and
   has pattern steps only. It is not in the saved state. It goes on when the editor window is
   closed and opened again (`OrbParams::keep_history`), and is cleared by File > New, File > Open
@@ -3528,3 +3533,119 @@ no Initialize items and no shortcut texts, and its Paste reads the system clipbo
 | Undo (Ctrl/Cmd+Z) | both | none (no undo in the exe) | many levels, with Redo (Shift+Ctrl/Cmd+Z; section 18) | orb-only | 22 |
 | Duplicate Pattern (Ctrl/Cmd+D) | both | none | section 18 | orb-only | 22 |
 | 303-1, 303-2, 808, 909 Pattern Editor... (Ctrl/Cmd+E) | both | none | sections 23..25 | orb-only | 22 |
+| Song Editor... | song | none | section 29; not in the plugin | orb-only | (task-387) |
+
+## 29. The Song Editor (task-387)
+
+orb's own window; the original has none (its song is edited by recording only). Edit > **Song
+Editor...** shows the song's patterns on a timeline of 999 bars and edits them. It is in the
+standalone app and on the web page, not in the plugin, which has no song mode. Code:
+`crates/orb-ui/src/song_editor.rs`, `crates/orb-engine/src/seq/bars.rs`; tests:
+`crates/orb-ui/tests/song_editor.rs`.
+
+**What it shows.** The four pattern sections record two controllers on their tracks
+(`docs/song_load.md`): 0, the section's on/off, and 1, the pattern 0..31. A section takes both at a
+bar line. So a bar plays the state of its track at its first tick: a pattern (A1 to D8), or
+nothing while the section is off. The last event holds to bar 999: a new song plays A1 in every
+bar. An event off a bar line (an edited file; the panel's own recordings are rounded to bars)
+counts from the next bar line on.
+
+**The window** opens in song mode only; the menu item is grey in pattern mode. A switch to pattern
+mode takes it out of sight, back in song mode it is there again. Its height is fixed. Its width
+is the user's (an edge or the lower right corner), at least what the toolbar's buttons need.
+The place and the width are kept in the settings (`song_editor_pos`, `song_editor_width`).
+From top to bottom: the toolbar, the ruler, the tracks 303-1, 303-2, 808 and 909, the scroll row.
+
+- **The tracks.** Bars after each other with the same pattern are one box, with no line between
+  the bars but a small notch in its top and bottom edge at each bar line. The box of an empty
+  pattern (section 18: no step set) has no fill, a dashed outline of the same shape and a dimmer
+  name; it follows the pattern's edits at once, on all its bars. The notches are laid out in whole
+  pixels, so they are alike at any scale. The pattern's name is at the box's first bar and then at the bars the ruler numbers
+  (5, 9, 13, ...), not where it would touch the first name. In a bar without a pattern nothing is
+  drawn. A section that is not heard (its M, or another one's S) is dim. The loop's range is tinted green
+  on the ruler and over the tracks, fainter while Loop is off. The playhead is an amber line with
+  a marker on the ruler.
+- **M** is the mute of the section's mixer channel, the same button as on the panel: saved with
+  the song, never automated (section 8).
+- **S** is a solo for listening only. It is not saved, not recorded and not exported, and it
+  does not change M. Any number can be on; while one is, only the soloed sections are heard (a
+  muted one is not). Opening a song and File > New clear it. It goes on while the window is closed
+  or out of sight; the status line then says "Song Editor: solo is still on".
+  (`orb_engine::frame::Frame::solo`, read by the mixer update only: a channel without its bit
+  gets level 0, as with its mute.) M and S have no tooltips.
+- **The ruler.** A click sets the song position to the bar, also while the song plays, as the
+  panel's Bar arrows do (a move back turns Record off, as theirs). A drag sets the loop to the
+  bars it covers. A drag of an end of the loop moves that end. The loop is at least one bar. The
+  Loop switch stays. A press that moves less than 4 points is a click. The mouse cursor is the I
+  beam, at an end of the loop the horizontal resize arrows.
+- **The scroll row**: the left arrow, the number of the first bar in view (drag it, or click it
+  and type), the right arrow. The arrows move by a bar and repeat while held. These, the wheel and
+  the trackpad move only the view, over all 999 bars. While the song plays, the view turns the
+  page with the playhead (the follow button, below) until the user moves the view, drags the loop's
+  range or an end of it on the ruler, or presses the mouse on the tracks (in any mode, on any bar,
+  also where the press changes nothing; from the press on, so the view never moves under a
+  stroke). While the button is down on the ruler the view stays too, and only a drag makes it stay
+  afterwards. The mouse over the tracks alone does not stop it, nor do M, S and the modes. The
+  next Play or a click on the ruler makes it follow again.
+- **The follow button**, left of the ruler above the topmost S: the playhead's mark with an arrow,
+  tooltip "Follow playhead". It is amber while the view follows, grey while it does not, and what
+  stops or resumes the following changes it at once. A click switches it, also while Record is on;
+  switched on it brings the playhead into view at once. It is on when the window first opens. On
+  means the same while the song is stopped: a new song position (Rewind, Fast forward, the Bar
+  arrows, Stop's return to the start) comes into view.
+
+**The toolbar.** The first button is the pattern Paint writes, for all tracks (a pop-up of the
+four banks). Then the modes, one at a time:
+
+| Mode | A click | A drag | With a key held |
+|---|---|---|---|
+| Select and move | a bar with a pattern: selects it; a double click selects its box; a bar without one: nothing is selected | from outside the selection: selects the bars and tracks it covers, empty bars too; of the selection: moves it along the song | Alt (Option): the drag copies |
+| Paint | writes the pattern | writes it on every bar it passes, on the track where it began | Shift: to bar 999; Alt (Option): picks |
+| Pick | takes the pattern of the bar; the mode is then Paint | | |
+| Eraser | erases the bar | erases every bar it passes, on the track where it began | Shift: to bar 999 |
+
+A move overwrites the bars it lands on, with its empty bars too, and leaves its former place
+empty. It never changes the track. Bars moved or pasted past bar 999 are left out. Paint and
+Eraser show what a click would do under the mouse, Paint with the box the pattern gets, dashed
+for an empty one. A drag shows its result as it goes and is
+written when the button goes up. A drag past the edge of the tracks scrolls the view.
+
+**Copy, Cut, Paste and Clear** act on the selection. Paste writes at the start of the selection,
+without one at the bar of the song position, on the tracks the bars came from; the pasted bars
+are then the selection. Paste, Cut and Clear stop the view's following, as a press on the tracks
+does, and Paste brings the pasted bars into view with the least move, their first bar in any case.
+One that is refused or has nothing selected leaves the view as it is, and so do Copy, Undo and
+Redo. The clipboard text is JSON of its own kind (`docs/song_json.md` section
+7, `schema/bars-v1.json`). A pattern on the clipboard is refused here ("The clipboard holds a
+pattern, not song bars"), and the bars in the pattern commands. While the window has the focus
+(it opened last, or the last press went down on it: `App::editor_focus`, section 18),
+Ctrl/Cmd+C, X and V are its own, and Delete or Backspace clears the selection. On the web page
+the browser's copy, cut and paste events do the same; the Paste button takes what was copied in
+the page. Help > Keyboard Shortcuts lists the keys. Shift and Alt are in the modes' tooltips.
+
+**The edits.** Every edit is one step of Undo (section 18): "Undo Paint Bars", "Erase", "Move",
+"Copy", "Cut", "Paste" and "Clear Bars"; a drag is one step. An edit that changes nothing is
+none. Only controllers 0 and 1 of the tracks written change: knob automation stays where it is,
+also under a move. An edit writes ranges of bars (`Sequencer::write_bars`):
+
+- the events of the two controllers in the range go;
+- an event is written where a value changes: on and the pattern, or only off;
+- at the bar after the range the former state comes back, unless the track has its own event
+  there or the range ends at bar 999;
+- the events outside the range stay, also those that repeat a value or are off a bar line.
+
+The song has room for 100000 events. An edit it may have no room for is refused whole, with a
+word on the status line.
+
+**While the song plays** the edits go on. Nothing restarts: the sections take what changed at
+their next bar line, as with recorded events. **While Record is on** there are no edits: the
+modes and the edit buttons are grey, and the keys say so on the status line. (A recording is one
+step of Undo, and it goes into the tracks only as the loop goes round or Record goes off.) The
+ruler, the scroll row, M, S and Copy work.
+
+**Patterns shorter than 16 steps** need nothing special and are not marked. A pattern starts at
+the first bar of its box, or where playback starts, is located to or loops back to, and repeats at
+its own length through the box (`docs/initial_investigation.md`, "`patStart` reset"). So a 12-step
+pattern goes over the bar lines of a long box. A box cut in two by a paint starts the pattern
+again after the painted bars. An erased bar between two boxes of the same pattern does not start it
+again: the section goes off and on, its pattern number stays, and the count goes on.

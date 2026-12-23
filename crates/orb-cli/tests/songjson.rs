@@ -37,11 +37,12 @@ fn orb() -> Command {
     Command::new(env!("CARGO_BIN_EXE_orb"))
 }
 
-/// The two schemas, compiled.
+/// The schemas, compiled.
 struct Validator {
     schemas: boon::Schemas,
     song: boon::SchemaIndex,
     pattern: boon::SchemaIndex,
+    bars: boon::SchemaIndex,
 }
 
 impl Validator {
@@ -54,13 +55,19 @@ impl Validator {
             .unwrap();
         c.add_resource(rbs::json::PATTERN_SCHEMA, read("pattern-v1.json"))
             .unwrap();
+        c.add_resource(rbs::json::bars::BARS_SCHEMA, read("bars-v1.json"))
+            .unwrap();
         let mut schemas = boon::Schemas::new();
         let song = c.compile(rbs::json::SONG_SCHEMA, &mut schemas).unwrap();
         let pattern = c.compile(rbs::json::PATTERN_SCHEMA, &mut schemas).unwrap();
+        let bars = c
+            .compile(rbs::json::bars::BARS_SCHEMA, &mut schemas)
+            .unwrap();
         Validator {
             schemas,
             song,
             pattern,
+            bars,
         }
     }
 
@@ -68,6 +75,13 @@ impl Validator {
         let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         self.schemas
             .validate(&v, self.song)
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    fn bars(&self, text: &str) -> Result<(), String> {
+        let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        self.schemas
+            .validate(&v, self.bars)
             .map_err(|e| format!("{e:#}"))
     }
 
@@ -1267,5 +1281,32 @@ fn orb_levels_measures_a_song_by_bar_section_and_machine() {
             .unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(said), "{args:?}: {err}");
+    }
+}
+
+/// The Song Editor's clipboard document (task-387) is what `schema/bars-v1.json` describes.
+#[test]
+fn the_bars_document_matches_its_schema() {
+    use rbs::json::bars::{Bars, bars_text, read_bars};
+    let v = Validator::new();
+    let mut bars = Bars::default();
+    bars.0[1] = Some(
+        (0..999)
+            .map(|b| (b % 5 > 0).then_some(b as u8 % 32))
+            .collect(),
+    );
+    bars.0[3] = Some(vec![None; 999]);
+    let text = bars_text(&bars);
+    v.bars(&text).unwrap();
+    assert_eq!(read_bars(&text), Ok(bars));
+    for (from, to) in [
+        ("\"909\"", "\"707\""),
+        ("A2", "A9"),
+        ("- ", "-, "),
+        ("tracks", "bars"),
+    ] {
+        let bad = text.replacen(from, to, 1);
+        assert!(v.bars(&bad).is_err(), "{to}");
+        assert!(read_bars(&bad).is_err(), "{to}");
     }
 }

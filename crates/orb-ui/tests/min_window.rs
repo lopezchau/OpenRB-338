@@ -132,6 +132,28 @@ fn windows(size: Vec2) -> Vec<(&'static str, Rect)> {
     v
 }
 
+/// The Song Editor (task-387) opens no wider than the smallest main window, whatever width was
+/// saved, and with the width it needs at least.
+#[test]
+fn the_song_editor_fits_the_smallest_main_window() {
+    let min = Vec2::new(MIN_WINDOW_W, MIN_WINDOW_H);
+    let inside = Rect::from_min_size(Pos2::ZERO, min).shrink(DIALOG_MARGIN - 0.5);
+    let mut widths = Vec::new();
+    for saved in [None, Some(2000), Some(10)] {
+        let mut h = H::new(min);
+        h.app.settings.song_editor_width = saved;
+        h.app.panel.transport.song_mode = true;
+        h.app.open_song_editor();
+        h.settle();
+        let r = h.app.song_editor_window().unwrap();
+        assert!(inside.contains_rect(r), "{saved:?} {r:?}");
+        let clear = h.app.song_editor_hit("Clear").unwrap();
+        assert!(r.contains_rect(clear), "{saved:?}");
+        widths.push(r.width());
+    }
+    assert!(widths[2] < 380.0, "{widths:?}");
+}
+
 #[test]
 fn every_window_that_cannot_be_resized_fits_the_smallest_main_window() {
     let min = Vec2::new(MIN_WINDOW_W, MIN_WINDOW_H);

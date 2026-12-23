@@ -30,6 +30,7 @@ use crate::model::Panel;
 use crate::settings::Settings;
 use crate::shortcuts;
 use crate::skin::{Frame, Skin};
+use crate::song_editor::Act;
 
 /// Where the panel is on screen: the point of the panel's origin and points per panel pixel
 /// (per skin unit, for a skin whose units are not the panel's pixels).
@@ -160,7 +161,13 @@ pub struct App {
     /// 808's, 3 the 909's): the one last opened or pressed on, until a press on the panel or its
     /// window closes (task-290). The Edit menu's pattern commands act on its pattern
     /// (`App::pattern_target`).
+    /// The Song Editor's is [`crate::song_editor::FOCUS`], no pattern row.
     pub(crate) editor_focus: Option<usize>,
+    /// The Song Editor's window (Edit > Song Editor..., task-387).
+    pub(crate) song_editor: crate::song_editor::SongEditor,
+    /// The frames left in which a Paste event is the answer to Edit > Paste Pattern, and so the
+    /// pattern's although the Song Editor has the focus.
+    pub(crate) menu_paste: u8,
     /// The drum pattern editors' windows, by `drum_editor::Machine::index` (Edit > 808 and 909
     /// Pattern Editor..., tasks 280 and 281).
     pub(crate) drum_editors:
@@ -332,6 +339,8 @@ impl App {
                 crate::pattern_editor::Editor::new(1),
             ],
             editor_focus: None,
+            song_editor: Default::default(),
+            menu_paste: 0,
             drum_editors: Default::default(),
             edit_items: Vec::new(),
             key_mode: KeyMode::default(),
@@ -1975,6 +1984,7 @@ impl App {
         self.info_ui(&ctx);
         self.pattern_editors_ui(&ctx);
         self.drum_editors_ui(&ctx);
+        self.song_editor_ui(&ctx);
         self.about_ui(&ctx);
         self.key_help_ui(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -2022,9 +2032,10 @@ impl App {
         self.resize_until = t.until;
     }
 
-    /// The Edit menu's keys: Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z and Ctrl/Cmd+D, and egui's Cut, Copy and
-    /// Paste events (docs/ui_spec.md section 16). A Cut or Copy while a window's text is
-    /// selected is the text's.
+    /// The Edit menu's keys (Cut, Copy and Paste are the Song Editor's while it has the focus,
+    /// and Delete and Backspace then clear its selection, section 29): Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z
+    /// and Ctrl/Cmd+D, and egui's Cut, Copy and Paste events (docs/ui_spec.md section 16). A
+    /// Cut or Copy while a window's text is selected is the text's.
     fn pattern_keys(&mut self, ui: &Ui) {
         // Redo first: a key with Shift down also matches Undo's
         if shortcuts::consume(ui, &shortcuts::REDO) {
@@ -2040,12 +2051,27 @@ impl App {
             .ctx()
             .plugin_opt::<LabelSelectionState>()
             .is_some_and(|s| s.lock().has_selection());
+        let song = self.song_editor_focused();
         for e in ui.input(|i| i.events.clone()) {
             match e {
+                egui::Event::Paste(text) if std::mem::take(&mut self.menu_paste) > 0 => {
+                    self.paste_text(&text);
+                }
+                egui::Event::Cut if song && !text_selected => self.song_act(Act::Cut),
+                egui::Event::Copy if song && !text_selected => self.song_act(Act::Copy),
+                egui::Event::Paste(text) if song => self.song_paste_text(&text),
                 egui::Event::Cut if !text_selected => self.command(Cmd::CutPattern),
                 egui::Event::Copy if !text_selected => self.command(Cmd::CopyPattern),
                 egui::Event::Paste(text) => self.paste_text(&text),
                 _ => {}
+            }
+        }
+        self.menu_paste = self.menu_paste.saturating_sub(1);
+        if song {
+            let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+            // (both are taken, so neither is the panel's)
+            if key(egui::Key::Delete) | key(egui::Key::Backspace) {
+                self.song_act(Act::Clear);
             }
         }
     }

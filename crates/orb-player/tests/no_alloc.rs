@@ -327,6 +327,32 @@ fn the_callback_does_not_allocate() {
     assert_eq!((steps.done, steps.changed(4)), (4, Some(false)), "empty");
     assert_eq!(p.collect_garbage(), 3);
     assert_eq!(a.current().frame.seq.steps_held(), 1);
+    // the Song Editor's bars, their Undo and Redo, and its solo (task-387): the runs' box comes
+    // back through the garbage queue
+    let runs: Vec<orb_engine::seq::bars::Run> = (0..4)
+        .flat_map(|row| {
+            (0..999).map(move |start| orb_engine::seq::bars::Run {
+                row,
+                start,
+                end: start + 1,
+                cell: (start % 3 > 0).then_some(start as u8 % 32),
+            })
+        })
+        .collect();
+    let was = list(&a);
+    send(&mut p, Command::Bars(TrackStep::new(5), runs.into()));
+    send(&mut p, Command::Solo(2));
+    events += render(&mut a, &mut buf, 20);
+    assert_eq!(p.snapshot().steps.changed(5), Some(true));
+    assert_eq!(p.collect_garbage(), 1);
+    let now = list(&a);
+    assert_ne!(now, was);
+    for want in [&was, &now] {
+        send(&mut p, Command::TracksSwap(5));
+        events += render(&mut a, &mut buf, 3);
+        assert_eq!(&list(&a), want);
+    }
+    send(&mut p, Command::Solo(0));
     // the Mods menu's change on the playing song (task-056), twice: the second lets go of a
     // kit only the song held (its table and the samples its voices played), which would be
     // freed if the callback dropped it

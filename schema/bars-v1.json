@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pingw33n.github.io/OpenRB-338/schema/bars-v1.json",
+  "title": "OpenRB-338 song bars (the Song Editor's Copy)",
+  "description": "Bars of a song's pattern tracks, the text of the Copy of OpenRB-338's Song Editor. docs/song_json.md describes it.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "const": "https://pingw33n.github.io/OpenRB-338/schema/bars-v1.json"
+    },
+    "tracks": {
+      "type": "object",
+      "properties": {
+        "303-1": {
+          "$ref": "#/$defs/bars"
+        },
+        "303-2": {
+          "$ref": "#/$defs/bars"
+        },
+        "808": {
+          "$ref": "#/$defs/bars"
+        },
+        "909": {
+          "$ref": "#/$defs/bars"
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "$schema",
+    "tracks"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "bars": {
+      "type": "string",
+      "pattern": "^ *([A-D][1-8]|-)( +([A-D][1-8]|-)){0,998} *$",
+      "description": "One word per bar: the pattern A1 to D8, or - where the section is off. Every track has the same number of bars, 1 to 999."
+    }
+  }
+}

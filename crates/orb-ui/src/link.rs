@@ -38,6 +38,8 @@ use std::sync::Arc;
 use orb_engine::frame::{Engine, LoadRefused, MixerParams};
 use orb_engine::samples::{STARTUP_ID, SampleSet};
 use orb_engine::seq::Event as TrackEvent;
+use orb_engine::seq::POOL_NODES;
+use orb_engine::seq::bars::{self, Run};
 use orb_engine::seq::steps::TrackStep;
 use orb_engine::song::{Device, Song};
 use orb_engine::tables::Tables;
@@ -528,6 +530,10 @@ pub struct Link {
     dropped: Vec<u32>,
     /// What Edit > Undo and Redo do, for the open song.
     pub history: History,
+    /// The Song Editor's solo as the engine has it ([`Link::set_solo`]).
+    solo: u8,
+    /// The writes of bars the tracks do not show yet, by step ([`Link::write_bars`]).
+    bars_sent: Vec<(u32, Vec<Run>)>,
     /// The pointer press the panel's events of this frame come from (the window counts them):
     /// its edits of one pattern are one step of the history. `None`: no press, each edit is a
     /// step.
@@ -646,6 +652,8 @@ impl Link {
             pattern_rev: next_rev(),
             seen_generation: None,
             history: History::default(),
+            solo: 0,
+            bars_sent: Vec::new(),
             gesture: None,
             last_gesture: None,
         }
@@ -886,14 +894,58 @@ impl Link {
     /// the player's command of the step (its engine side is
     /// [`orb_engine::frame::Engine::track_step`]). The Initialize commands go this way, and any
     /// other write of the UI's to the track events must. A recording going on is a step before
-    /// it, and goes on as another step after it.
-    pub fn track_step(&mut self, what: &'static str, command: impl FnOnce(TrackStep) -> Command) {
+    /// it, and goes on as another step after it. Gives the step's id.
+    pub fn track_step(
+        &mut self,
+        what: &'static str,
+        command: impl FnOnce(TrackStep) -> Command,
+    ) -> u32 {
         let recording = self.history.end_pass();
         let id = self.history.tracks(what);
         self.backlog.push_back(command(TrackStep::new(id)));
         if recording {
             self.start_pass();
         }
+        self.flush_marked();
+        id
+    }
+
+    /// Writes `runs` to the pattern tracks (the Song Editor, task-387) as one step of the
+    /// history, `what` ([`orb_engine::seq::Sequencer::write_bars`]). False, and nothing sent, when
+    /// the song may not have the room for the events.
+    pub fn write_bars(&mut self, what: &'static str, runs: Vec<Run>) -> bool {
+        // at most two events at the start of a run and two after its end
+        let used: usize = self.loaded.iter().map(Vec::len).sum();
+        let waiting: usize = self.bars_sent.iter().map(|(_, r)| r.len()).sum();
+        if used + 4 * (waiting + runs.len()) + 1 >= POOL_NODES {
+            return false;
+        }
+        let sent = runs.clone().into();
+        let id = self.track_step(what, |s| Command::Bars(s, sent));
+        self.bars_sent.push((id, runs));
+        true
+    }
+
+    /// The pattern (0..=31) each bar plays on the four pattern tracks, `None` where the section
+    /// is off, with the writes the engine has not run yet.
+    pub fn bars(&self) -> [Vec<Option<u8>>; 4] {
+        let mut b: [_; 4] = std::array::from_fn(|r| bars::cells(&self.loaded[r + 1]));
+        for r in self.bars_sent.iter().flat_map(|(_, runs)| runs) {
+            b[r.row as usize][r.start as usize..r.end as usize].fill(r.cell);
+        }
+        b
+    }
+
+    /// The mixer channels the Song Editor's solo is on for, bit c for channel c.
+    pub fn solo(&self) -> u8 {
+        self.solo
+    }
+
+    /// Sets the solo: with a bit set only the channels with one are heard. For listening only
+    /// ([`orb_engine::frame::Frame::solo`]); another song has none.
+    pub fn set_solo(&mut self, channels: u8) {
+        self.solo = channels;
+        self.queue(Command::Solo(channels));
         self.flush_marked();
     }
 
@@ -922,6 +974,9 @@ impl Link {
     /// Another song is open: the engine that held the track steps is gone too.
     fn clear_history(&mut self) {
         self.history.clear();
+        // (a new engine starts without a solo)
+        self.solo = 0;
+        self.bars_sent.clear();
         if self.player.records() {
             self.history.take_forget();
         }
@@ -1132,6 +1187,10 @@ impl Link {
         let samples = self.kit.clone();
         self.queue_song(engine, samples, panel);
         self.history.tracks_lost();
+        self.bars_sent.clear();
+        if self.solo != 0 {
+            self.queue(Command::Solo(self.solo));
+        }
         self.flush_marked();
     }
 
@@ -1650,6 +1709,7 @@ impl Link {
             self.flush();
         }
         self.refresh_tracks();
+        self.bars_sent.retain(|(id, _)| *id > s.steps.done);
         // the meters and the running lights follow every call; the meters keep the engine's
         // byte, which the modern skin (`model::meter_state`) and the classic skin
         // (`model::peak_meter_frame`, the original's scale) map each their way

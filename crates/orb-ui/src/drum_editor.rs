@@ -924,6 +924,7 @@ impl App {
             saved: (!plugin).then(|| m.saved(&self.settings)).flatten(),
             guess: vec2(520.0, if m.has_entry() { 385.0 } else { 360.0 }),
             keep: !plugin,
+            width: None,
         };
         let out = frame::show_window(ctx, spec, &mut win, |ui| {
             panel::beside(

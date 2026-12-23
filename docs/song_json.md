@@ -29,11 +29,12 @@ and orb exits with code 1. `orb info` and `orb render` check the song that comes
 In OpenRB-338, Edit > Copy Pattern puts one pattern on the clipboard in this format
 (section 7), and Edit > Paste Pattern reads it back.
 
-The JSON Schemas of the two documents are published, so an editor that knows JSON Schema
+The JSON Schemas of the documents are published, so an editor that knows JSON Schema
 completes and checks them:
 
     https://pingw33n.github.io/OpenRB-338/schema/song-v1.json      the song document
     https://pingw33n.github.io/OpenRB-338/schema/pattern-v1.json   the clipboard document
+    https://pingw33n.github.io/OpenRB-338/schema/bars-v1.json      the Song Editor's bars
 
 
 1. What a document keeps
@@ -460,6 +461,22 @@ song document: a pattern copied in OpenRB-338 can go into a song document, and P
 also takes a pattern copied out of a song document, for the row it pastes into.
 
 In both documents a key written twice in one object is an error.
+
+The Song Editor's Copy (OpenRB-338, Edit > Song Editor...) writes a document of its own: bars of
+the pattern tracks.
+
+    {
+      "$schema": "https://pingw33n.github.io/OpenRB-338/schema/bars-v1.json",
+      "tracks": {
+        "303-1": "A1 A1 - B2",
+        "909": "C1 C1 C1 C2"
+      }
+    }
+
+"tracks" has one or more of "303-1", "303-2", "808" and "909". Each is one word per bar: the
+pattern "A1" to "D8", or "-" where the section is off. All tracks have the same number of bars, 1
+to 999. The Song Editor's Paste puts them on the same tracks. A key written twice, another key
+or another word is an error.
 
 
 8. A new song

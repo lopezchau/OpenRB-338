@@ -1125,6 +1125,31 @@ impl Panel {
         self.set_event("transport.position", position);
     }
 
+    // ---- the Song Editor's ruler (docs/ui_spec.md section 29) ---------------------------------
+
+    /// Moves the song position to the start of bar `bar` (from 0), as the Bar arrows move it:
+    /// a move back turns record off first.
+    pub fn locate_bar(&mut self, bar: i32) {
+        let position = (bar * BAR).clamp(0, MAX_POS);
+        if self.transport.recording && position < self.transport.position {
+            self.set_event("transport.record", 0);
+            self.transport.recording = false;
+        }
+        self.transport.position = position;
+        self.set_event("transport.position", position);
+    }
+
+    /// Sets the loop to bars `start..end` (from 0, at least one bar), with the messages of the
+    /// Loop start arrows; the loop switch stays.
+    pub fn set_loop_bars(&mut self, start: i32, end: i32) {
+        let start = (start * BAR).clamp(0, MAX_POS);
+        let end = (end * BAR).clamp(start + BAR, MAX_END);
+        self.transport.loop_start = start;
+        self.transport.loop_end = end;
+        self.set_event("transport.loop_start", start);
+        self.set_event("transport.loop_end", end);
+    }
+
     /// Tab / Shift+Tab on the focused 303: the step that is playing becomes a note
     /// (`rest` false) or a rest (`rest` true), in the pattern it plays. Nothing when the 303
     /// does not play.

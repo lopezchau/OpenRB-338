@@ -189,6 +189,25 @@ fn plays_as_the_native_player() {
         p.send(|| Command::TracksSwap(id));
         p.render(10);
     }
+    p.send(|| {
+        let run = |row, start, end, cell| orb_engine::seq::bars::Run {
+            row,
+            start,
+            end,
+            cell,
+        };
+        let runs = [
+            run(0, 0, 3, Some(7)),
+            run(2, 0, 1, None),
+            run(3, 2, 999, Some(31)),
+        ];
+        Command::Bars(TrackStep::new(3), runs.into())
+    });
+    p.render(10);
+    assert_eq!(p.web.snapshot().steps.changed(3), Some(true));
+    p.send(|| Command::Solo(0b101));
+    p.render(30);
+    p.send(|| Command::Solo(0));
     p.send(|| Command::TracksForget(1));
     p.render(10);
     p.send(|| Command::PreviewStop);

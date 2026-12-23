@@ -13,8 +13,9 @@
 //!   [`App::clear_pattern`], [`App::pattern_target`], task-290), orb's own commands, and the 303-1,
 //!   303-2, 808 and 909 Pattern Editor... (Ctrl/Cmd+E on the focused row's,
 //!   [`crate::pattern_editor`], [`crate::drum_editor`]); the original's Initialize Loop and
-//!   Initialize Song from Pattern Mode, in song mode only ([`App::init_from_pattern`], task-306); a
-//!   plugin's Edit menu has the same items with no shortcut texts.
+//!   Initialize Song from Pattern Mode, in song mode only ([`App::init_from_pattern`], task-306);
+//!   Song Editor..., in song mode only ([`crate::song_editor`], task-387); a plugin's Edit menu has
+//!   the pattern items with no shortcut texts.
 //! - **Mods**: "Standard ReBirth", the mods of the Mods folder (one entry per INFO menu name, as
 //!   the original's Mods menu: `sub_40C163`, docs/rbm.md section 14), and a file picked in the
 //!   browser. A choice is the original's `sub_42D80D` -> `sub_426FB3`: the song is marked modified,
@@ -159,6 +160,8 @@ pub enum Cmd {
     /// Edit > 303-1 or 303-2 Pattern Editor..., by the 303 (0 or 1;
     /// [`App::open_pattern_editor`], tasks 274 and 290).
     PatternEditor(usize),
+    /// Edit > Song Editor... ([`App::open_song_editor`], task-387).
+    SongEditor,
     /// Edit > 808 or 909 Pattern Editor... ([`App::open_drum_editor`], tasks 280 and 281).
     DrumEditor(crate::drum_editor::Machine),
     /// Edit > Cut Pattern ([`App::copy_pattern`]).
@@ -1435,6 +1438,7 @@ impl App {
             Cmd::Redo => self.redo(),
             Cmd::PatternEditor(k) => self.open_pattern_editor(k),
             Cmd::DrumEditor(m) => self.open_drum_editor(m),
+            Cmd::SongEditor => self.open_song_editor(),
             Cmd::CutPattern => self.copy_pattern(true),
             Cmd::CopyPattern => self.copy_pattern(false),
             Cmd::PastePattern => self.paste_pattern(),
@@ -1469,7 +1473,9 @@ impl App {
     /// loses it when a primary press goes down on the panel or its window closes (task-290).
     pub fn focused_editor(&self) -> Option<usize> {
         use crate::drum_editor::Machine;
-        let r = self.editor_focus?;
+        let r = self
+            .editor_focus
+            .filter(|&r| r != crate::song_editor::FOCUS)?;
         let open = match Machine::of_row(r) {
             Some(m) => self.drum_editors[m.index()].open,
             None => self.editors[r.min(1)].open,
@@ -1688,6 +1694,10 @@ impl App {
         use crate::pattern_json::{Refused, parse_for};
         let pattern = match parse_for(text, ROW_KINDS[r]) {
             Ok(pattern) => pattern,
+            Err(Refused::NotPattern) if rbs::json::bars::is_bars(text) => {
+                self.status = Some("The clipboard holds song bars, not a pattern".into());
+                return;
+            }
             Err(Refused::NotPattern) => {
                 self.status = Some("The clipboard holds no pattern".into());
                 return;
@@ -2159,6 +2169,8 @@ impl App {
             // item reads the system clipboard directly (task-274, task-287)
             // (the web page reads its own copy: a page cannot read the clipboard unasked)
             Some(Cmd::PastePattern) if !self.is_plugin() && !cfg!(target_arch = "wasm32") => {
+                // (the pattern's, also while the Song Editor has the focus)
+                self.menu_paste = 3;
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
@@ -2354,6 +2366,21 @@ impl App {
                 self.edit_items.push((text, r.rect, song));
                 if r.clicked() {
                     *cmd = Some(Cmd::DrumEditor(m));
+                }
+            }
+            // the Song Editor: in song mode only, and not in a plugin's editor (task-387)
+            if !plugin {
+                ui.separator();
+                let text = crate::song_editor::MENU_ITEM;
+                let r = item_if(ui, on, text, None);
+                self.edit_items.push((text, r.rect, on));
+                let r = if on || !song {
+                    r
+                } else {
+                    r.on_disabled_hover_text("Needs song mode.")
+                };
+                if r.clicked() {
+                    *cmd = Some(Cmd::SongEditor);
                 }
             }
         });

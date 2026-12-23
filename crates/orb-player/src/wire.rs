@@ -12,9 +12,9 @@
 //!   song's template, come along); see [`Load`];
 //! - [`Command::Mod`] and [`Command::Preview`]: a kit id, the [`SampleSet`] sent once before
 //!   ([`ToWorklet::Kit`]); a preview sample of no kit goes as its audio;
-//! - [`Command::InitSong`], [`Command::InitLoop`] and [`Command::RecordPass`]: their step's id; its
-//!   empty pool is made as the worklet decodes the command, which allocates, on the rendering
-//!   thread between two quanta, as a Load does there.
+//! - [`Command::InitSong`], [`Command::InitLoop`], [`Command::RecordPass`] and [`Command::Bars`]:
+//!   their step's id (and the bars' runs); its empty pool is made as the worklet decodes the
+//!   command, which allocates, on the rendering thread between two quanta, as a Load does there.
 //!
 //! The worklet answers with [`FromWorklet`]: a snapshot after every engine call, the tracks when
 //! they change.
@@ -24,6 +24,7 @@ use std::sync::Arc;
 use orb_engine::frame::edit::PATTERNS;
 use orb_engine::frame::{ChannelParams, Gate, MixerParams, NoteClock, Sounding};
 use orb_engine::samples::{COUNT, FIRST_ID, Sample, SampleSet};
+use orb_engine::seq::bars::Run;
 use orb_engine::seq::steps::TrackStep;
 use orb_engine::seq::{Event, Pool};
 use orb_engine::song::{Batch, Device, Globals, LoadForm, LoadSource, Song, TrackEvent};
@@ -401,6 +402,20 @@ mod c {
     pub const NEXT_CLEAR: u8 = 35;
     pub const RECORD_PASS: u8 = 36;
     pub const TRACKS_FORGET: u8 = 37;
+    pub const BARS: u8 = 38;
+    pub const SOLO: u8 = 39;
+}
+
+/// A [`Run`]'s cell without a pattern.
+const NO_PATTERN: u8 = 0xFF;
+
+fn read_run(r: &mut Rd) -> R<Run> {
+    Ok(Run {
+        row: r.u8()?,
+        start: r.u16()?,
+        end: r.u16()?,
+        cell: Some(r.u8()?).filter(|&p| p != NO_PATTERN),
+    })
 }
 
 fn write_note_clock(w: &mut W, n: &NoteClock) {
@@ -526,6 +541,21 @@ fn write_command(w: &mut W, cmd: &Command) -> bool {
         Command::RecordPass(s) => {
             w.u8(c::RECORD_PASS);
             w.u32(s.id);
+        }
+        Command::Bars(s, runs) => {
+            w.u8(c::BARS);
+            w.u32(s.id);
+            w.len(runs.len());
+            for r in runs {
+                w.u8(r.row);
+                w.u16(r.start);
+                w.u16(r.end);
+                w.u8(r.cell.unwrap_or(NO_PATTERN));
+            }
+        }
+        Command::Solo(v) => {
+            w.u8(c::SOLO);
+            w.u8(*v);
         }
         Command::TracksSwap(id) => {
             w.u8(c::TRACKS_SWAP);
@@ -681,6 +711,16 @@ fn read_command(r: &mut Rd) -> R<Command> {
         c::INIT_SONG => Command::InitSong(TrackStep::new(r.u32()?)),
         c::INIT_LOOP => Command::InitLoop(TrackStep::new(r.u32()?)),
         c::RECORD_PASS => Command::RecordPass(TrackStep::new(r.u32()?)),
+        c::BARS => {
+            let step = TrackStep::new(r.u32()?);
+            let n = r.len()?;
+            let mut runs = Vec::new();
+            for _ in 0..n {
+                runs.push(read_run(r)?);
+            }
+            Command::Bars(step, runs.into())
+        }
+        c::SOLO => Command::Solo(r.u8()?),
         c::TRACKS_SWAP => Command::TracksSwap(r.u32()?),
         c::TRACKS_FORGET => Command::TracksForget(r.u32()?),
         c::PARAM => Command::Param {
@@ -1221,6 +1261,18 @@ mod tests {
             Command::InitSong(TrackStep::new(7)),
             Command::InitLoop(TrackStep::new(8)),
             Command::RecordPass(TrackStep::new(9)),
+            Command::Bars(
+                TrackStep::new(10),
+                [(0, Some(31)), (3, None)]
+                    .map(|(row, cell)| Run {
+                        row,
+                        start: 700,
+                        end: 999,
+                        cell,
+                    })
+                    .into(),
+            ),
+            Command::Solo(9),
             Command::TracksSwap(7),
             Command::TracksForget(70_000),
             Command::Param {

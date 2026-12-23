@@ -113,9 +113,13 @@ pub(crate) struct Spec<'a> {
     pub(crate) guess: Vec2,
     /// Whether a move by the mouse is reported for saving (the standalone app).
     pub(crate) keep: bool,
+    /// `None`: the window is as wide as its content. `Some`: the user sets its width, never
+    /// less than the content needs; it opens this wide (the Song Editor, task-387).
+    pub(crate) width: Option<f32>,
 }
 
-/// Shows an editor's window: draggable, closable, neither resizable nor collapsible. An
+/// Shows an editor's window: draggable, closable, not collapsible, resizable only in the width
+/// and only with [`Spec::width`]. An
 /// opening places it at the saved place, else centered by its size.
 pub(crate) fn show_window(
     ctx: &Context,
@@ -129,6 +133,7 @@ pub(crate) fn show_window(
         saved,
         guess,
         keep,
+        width,
     } = spec;
     let size = p.window.map_or(guess, |r| r.size());
     let place = match saved {
@@ -139,10 +144,13 @@ pub(crate) fn show_window(
     let mut window = egui::Window::new(title)
         .id(id)
         .open(&mut open)
-        .collapsible(false)
+        .collapsible(false);
+    window = match width {
         // sized to its content every frame, so it also shrinks (the 303 editor's randomizer
         // panel collapsing, task-379); `resizable(false)` alone keeps the largest size
-        .auto_sized();
+        None => window.auto_sized(),
+        Some(w) => window.resizable([true, false]).default_width(w),
+    };
     if p.place > 0 {
         p.place -= 1;
         // (`current_pos` sets the first frame's place only: a window moved by its title bar
@@ -238,7 +246,7 @@ fn arrow_in_row(
 }
 
 /// A button's frame in the style's look and a triangle pointing `dir`.
-fn paint_arrow(ui: &Ui, r: &egui::Response, dir: Vec2) {
+pub(crate) fn paint_arrow(ui: &Ui, r: &egui::Response, dir: Vec2) {
     let rect = r.rect;
     let v = ui.style().interact(r);
     ui.painter().rect(
@@ -339,7 +347,11 @@ pub(crate) fn number_field(
 /// that frame; after Escape it loses the focus, and the next frame (Escape no longer pressed)
 /// sets the text typed. So a change in the frames right after an Escape on the focused field is
 /// dropped here.
-fn value_field(ui: &mut Ui, salt: &str, dv: egui::DragValue<'_>) -> (egui::Response, bool) {
+pub(crate) fn value_field(
+    ui: &mut Ui,
+    salt: &str,
+    dv: egui::DragValue<'_>,
+) -> (egui::Response, bool) {
     let key = ui.scope_id().with(("orb_value_field", salt));
     // whether it had the focus at the end of the last frame (egui drops the focus on Escape as
     // the frame begins), and the frames left in which a change is dropped

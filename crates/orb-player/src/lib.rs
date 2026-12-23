@@ -125,6 +125,7 @@ use orb_engine::frame::{
 use orb_engine::process::ProcessState;
 use orb_engine::samples::{Retired, STARTUP_ID, Sample, SampleSet};
 use orb_engine::seq::Pool;
+use orb_engine::seq::bars::Run;
 use orb_engine::seq::steps::{Report, TrackStep};
 use orb_engine::song::{Device, LoadSource, Song};
 use orb_engine::tables::Tables;
@@ -239,6 +240,14 @@ pub enum Command {
     /// what is recorded until record goes off, by whatever way, is this step
     /// ([`orb_engine::seq::Sequencer::begin_pass`]). Not a message of the original's.
     RecordPass(TrackStep),
+    /// The Song Editor's write of whole bars to the pattern tracks ([`Engine::write_bars`],
+    /// task-387), a step of orb's Undo. The runs' box goes back through the garbage queue. Not a
+    /// message of the original's.
+    Bars(TrackStep, Box<[Run]>),
+    /// The Song Editor's solo, for listening only: bit c for mixer channel c, 0 for none
+    /// ([`Engine::set_solo`], task-387). A loaded song starts without. Not a message of the
+    /// original's.
+    Solo(u8),
     /// orb's Undo or Redo of the track step of this id ([`Engine::swap_step`], not a message of
     /// the original's): the song's track lists and the step's change places.
     TracksSwap(u32),
@@ -402,6 +411,8 @@ pub enum Garbage {
     Preview(Box<Preview>),
     /// The track lists of an Undo step let go of.
     Pool(Box<Pool>),
+    /// The runs of a [`Command::Bars`].
+    Runs(Box<[Run]>),
 }
 
 /// One device's live parameter block ([`orb_engine::frame::SongDevice::live`]), inline.
@@ -909,6 +920,10 @@ impl Audio {
             return self.newest().frame.seq.step_room();
         }
         let pending = self.pending.is_some() as usize;
+        if matches!(c, Command::Bars(..)) {
+            return self.newest().frame.seq.step_room()
+                && self.garbage.slots() >= GARBAGE_PER_COMMAND + pending;
+        }
         let need = match c {
             Command::Play => pending,
             Command::DeviceData { .. }
@@ -1069,6 +1084,13 @@ impl Audio {
             Command::Vintage(on) => self.target().set_vintage(on as u8),
             Command::InitSong(step) => self.target().track_step(step, Engine::init_song),
             Command::InitLoop(step) => self.target().track_step(step, Engine::init_loop),
+            Command::Bars(step, runs) => {
+                self.target().track_step(step, |e| {
+                    e.write_bars(&runs);
+                });
+                self.throw(Garbage::Runs(runs));
+            }
+            Command::Solo(channels) => self.target().set_solo(channels),
             Command::RecordPass(step) => self.target().frame.seq.begin_pass(step),
             Command::TracksSwap(id) => {
                 self.target().swap_step(id);

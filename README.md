@@ -42,6 +42,8 @@ and Windows.
   (Help > Keyboard Shortcuts).
 - **Pattern commands:** cut, copy, paste and duplicate a pattern, with undo and redo (the
   Edit menu).
+- **Song Editor:** the patterns of the four sections on a timeline: paint, move, copy and erase
+  bars, set the song position and the loop, mute and solo.
 - **A VST 3 instrument plugin** with the same engine and panel (see The plugin below).
   Besides the Mix it has outputs for the 303-1, 303-2, 808 and 909, tapped like ReBirth's
   ReWire channels, after each channel's effects and before its level and pan.

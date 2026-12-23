@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Writes the JSON Schemas of the song and the clipboard documents (task-319, docs/song_json.md):
-schema/song-v1.json and schema/pattern-v1.json, from the tables below. The names must agree with
+schema/song-v1.json, schema/pattern-v1.json and schema/bars-v1.json, from the tables below. The names must agree with
 crates/rbs/src/json.rs; crates/orb-cli/tests/songjson.rs validates every to-json document of the
 corpus against the files and runs this script with --check.
 
-    tools/song_schema.py            # rewrite the two files
+    tools/song_schema.py            # rewrite the three files
     tools/song_schema.py --check    # exit 1 when a file is not what this script writes
 """
 import argparse
@@ -16,6 +16,7 @@ import sys
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 BASE = "https://pingw33n.github.io/OpenRB-338/schema/"
 SONG, PAT = BASE + "song-v1.json", BASE + "pattern-v1.json"
+BARS = BASE + "bars-v1.json"
 TR808 = ["enabled","pattern","accent_level","bass_level","bass_tone","bass_decay","snare_level","snare_tone","snare_snappy","low_tom_level","low_tom_tuning","low_tom_selector","mid_tom_level","mid_tom_tuning","mid_tom_selector","hi_tom_level","hi_tom_tuning","hi_tom_selector","rim_shot_level","rim_shot_selector","clap_level","clap_selector","cow_bell_level","cymbal_level","cymbal_tone","cymbal_decay","open_hihat_level","open_hihat_decay","closed_hihat_level"]
 TR909 = ["enabled","pattern","accent_level","bass_level","bass_tune","bass_attack","bass_decay","snare_level","snare_tune","snare_tone","snare_snappy","low_tom_level","low_tom_tune","low_tom_decay","mid_tom_level","mid_tom_tune","mid_tom_decay","hi_tom_level","hi_tom_tune","hi_tom_decay","rim_shot_level","clap_level","hihat_level","closed_hihat_decay","open_hihat_decay","crash_level","crash_tune","ride_level","ride_tune","flam_interval"]
 DEV = ["303-1","303-2","808","909"]
@@ -147,13 +148,39 @@ song_schema = {
 }
 
 
+CELL = "([A-D][1-8]|-)"
+bars_schema = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": BARS,
+    "title": "OpenRB-338 song bars (the Song Editor's Copy)",
+    "description": "Bars of a song's pattern tracks, the text of the Copy of OpenRB-338's Song Editor. docs/song_json.md describes it.",
+    "type": "object",
+    "properties": {
+        "$schema": {"const": BARS},
+        "tracks": {
+            "type": "object",
+            "properties": {d: ref("bars") for d in DEV},
+            "minProperties": 1,
+            "additionalProperties": False,
+        },
+    },
+    "required": ["$schema", "tracks"],
+    "additionalProperties": False,
+    "$defs": {
+        "bars": {"type": "string", "pattern": "^ *%s( +%s){0,998} *$" % (CELL, CELL),
+                 "description": "One word per bar: the pattern A1 to D8, or - where the section is off. Every track has the same number of bars, 1 to 999."},
+    },
+}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true", help="compare instead of writing")
     a = ap.parse_args(argv)
     stale = []
-    for name, s in (("song-v1.json", song_schema), ("pattern-v1.json", pattern_schema)):
+    for name, s in (("song-v1.json", song_schema), ("pattern-v1.json", pattern_schema),
+                    ("bars-v1.json", bars_schema)):
         path = os.path.join(ROOT, "schema", name)
         text = json.dumps(s, indent=2, ensure_ascii=False) + "\n"
         if a.check:

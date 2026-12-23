@@ -48,8 +48,8 @@ without atomics has one thread). The differences from the native player:
   before) panics, as the native player's process-globals assertion does.
 - **Kits.** A `SampleSet` goes once as its 46 samples' audio (`wire::ToWorklet::Kit`), then by
   id; the player remembers the last `remote::KITS` it sent. `Command::Preview` of a kit's sample
-  goes as kit and slot, any other sample as its audio. `InitSong` and `InitLoop` take a fresh
-  `Pool` made in the worklet.
+  goes as kit and slot, any other sample as its audio. `InitSong`, `InitLoop`,
+  `RecordPass` and `Bars` (the Song Editor's edits) take a fresh `Pool` made in the worklet.
 - **The queue** never refuses; `send` fails only for a data block or a pattern of the wrong
   length, as natively. `collect_garbage` returns 0: the worklet drops what its player lets go of.
 - **The snapshot** is the last one the worklet sent; `snapshot()` and `tracks()` first take the

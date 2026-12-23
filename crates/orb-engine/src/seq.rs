@@ -33,6 +33,7 @@
 //! one pool of the instance would serve both songs. The two agree unless the two songs together
 //! hold more than [`POOL_NODES`] nodes (then the DLL refuses nodes orb still gives).
 
+pub mod bars;
 #[cfg(test)]
 mod merge_tests;
 pub mod steps;

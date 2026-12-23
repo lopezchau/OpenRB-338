@@ -2046,3 +2046,29 @@ mod routing {
         );
     }
 }
+
+/// The Song Editor's solo (task-387): only the channels with a bit are heard, their mutes and
+/// the snapshot stay as they are, and a loaded song has none.
+#[test]
+fn solo_silences_the_other_channels_only_in_the_mix() {
+    let mut e = loud_engine();
+    for ch in &mut e.frame.devices.mixer.live.channels {
+        (ch.enabled, ch.level, ch.send, ch.pan) = (1, 100, 100, 64);
+    }
+    let before = e.frame.devices.mixer;
+    let heard = |e: &mut Engine| {
+        e.frame.mixer_update();
+        let c = &e.frame.state.channels;
+        [0, 1, 2, 3].map(|i| c[i].target_l > 0.01 && c[i].send > 0.01)
+    };
+    assert_eq!(heard(&mut e), [true; 4]);
+    e.set_solo(0b1001);
+    assert_eq!(heard(&mut e), [true, false, false, true]);
+    // a muted channel stays silent, soloed or not
+    e.frame.devices.mixer.live.channels[3].enabled = 0;
+    assert_eq!(heard(&mut e), [true, false, false, false]);
+    e.frame.devices.mixer.live.channels[3].enabled = 1;
+    assert_eq!(e.frame.devices.mixer, before);
+    e.set_solo(0);
+    assert_eq!(heard(&mut e), [true; 4]);
+}

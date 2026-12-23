@@ -49,7 +49,7 @@ class Build(unittest.TestCase):
             for f in ("style.css", "app.js", "detect.js", "img/standalone.webp",
                       "img/plugin.webp", "img/logo.svg", "img/plate.webp", "img/og.jpg",
                       "fonts/Inter-Bold.woff", ".nojekyll", "schema/song-v1.json",
-                      "schema/pattern-v1.json"):
+                      "schema/pattern-v1.json", "schema/bars-v1.json"):
                 self.assertTrue(os.path.exists(os.path.join(out, f)), f)
 
     def test_sizes_and_formats(self):

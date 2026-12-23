@@ -1185,6 +1185,12 @@ pub struct Frame {
     pub note_clock: Option<f64>,
     /// Not in the original's export path (task-300): the plugin's output routing.
     pub routing: OutputRouting,
+    /// Not in the original (task-387): the Song Editor's solo, bit c for mixer channel c (the
+    /// 303-1, the 303-2, the 808, the 909). While a bit is set the mixer treats every channel
+    /// without one as muted ([`Frame::mixer_update`]). For listening only: 0 as every song
+    /// starts, no part of the song, its tracks or a snapshot, so a save, a recording and an
+    /// export have none of it.
+    pub solo: u8,
     /// Not in the original: where the drum outputs a block renders without taps go.
     scratch: Box<Taps>,
     /// Not in the original (task-364): each mixer channel's own send bus, for its echo line
@@ -1254,6 +1260,7 @@ impl Frame {
             gate_fade: [false; 4],
             note_clock: None,
             routing: OutputRouting::default(),
+            solo: 0,
             scratch: Box::new([[0.0; BLOCK]; TAP_WIDTH]),
             echo_send: [[0.0; BLOCK]; 4],
         }
@@ -1295,7 +1302,9 @@ impl Frame {
             // 0x10012C9A..0x10012CA7 `PAN[level*128 + pan]`, 0x10012CCD/0x10012D1A `T[level]`,
             // 0x10012CD4 `T[send]`, no bound: each byte above 127 is clamped to 127 (OB-29,
             // task-340 A)
-            let lev = if cp.enabled != 0 {
+            // (the solo is orb's, [`Frame::solo`])
+            let heard = self.solo == 0 || self.solo >> c & 1 != 0;
+            let lev = if cp.enabled != 0 && heard {
                 cp.level.min(127)
             } else {
                 0
@@ -2127,6 +2136,19 @@ impl Engine {
         self.frame.seq.begin_step(s);
         write(self);
         self.frame.seq.end_step();
+    }
+
+    /// Not in the original (task-387): the Song Editor's write of `runs` to the pattern tracks
+    /// ([`crate::seq::Sequencer::write_bars`]); [`Engine::track_step`] makes it a step of Undo.
+    pub fn write_bars(&mut self, runs: &[crate::seq::bars::Run]) -> bool {
+        let f = &mut self.frame;
+        f.seq.write_bars(runs, &mut f.devices)
+    }
+
+    /// Not in the original (task-387): the Song Editor's solo ([`Frame::solo`]), effective at
+    /// the next mixer update, as a mute.
+    pub fn set_solo(&mut self, channels: u8) {
+        self.frame.solo = channels;
     }
 
     /// Not in the original (task-386): orb's Undo or Redo of step `id`
