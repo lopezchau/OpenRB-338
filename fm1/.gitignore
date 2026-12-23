@@ -1,0 +1,10 @@
+# External tools and build output
+/external
+target/
+/out/
+__pycache__/
+# These contain the original ReBirth sounds: not published
+/data/
+*.fwsc
+*.wav
+*.raw

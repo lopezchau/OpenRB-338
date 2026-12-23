@@ -1,0 +1,15 @@
+[package]
+name="orb-fm1"
+version="0.1.0"
+edition="2024"
+[workspace]
+[dependencies]
+fm1={path="../external/src/fm1-rust/fm1"}
+fm1-assets={path="../external/src/fm1-rust/fm1-assets"}
+orb-engine={path="../crates/orb-engine"}
+[profile.release]
+opt-level=2
+lto=true
+codegen-units=1
+panic="abort"
+debug=1

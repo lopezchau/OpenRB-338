@@ -1,0 +1,9 @@
+[package]
+name="export"
+version="0.1.0"
+edition="2024"
+[dependencies]
+orb-engine={path="../orb-engine",features=["host"]}
+rbs={path="../rbs"}
+rbm={path="../rbm"}
+panel-ui={path="../panel-ui"}

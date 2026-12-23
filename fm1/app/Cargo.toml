@@ -1,0 +1,27 @@
+[package]
+name="orb-fm1"
+version="0.1.0"
+edition="2024"
+license="GPL-3.0-only"
+[workspace]
+[dependencies]
+fm1-rticx={path="../external/src/fm1-rust/fm1-rticx",features=["audio"]}
+fm1-audio={path="../external/src/fm1-rust/fm1-audio"}
+fm1-controls={path="../external/src/fm1-rust/fm1-controls"}
+fm1-graphics={path="../external/src/fm1-rust/fm1-graphics"}
+fm1-assets={path="../external/src/fm1-rust/fm1-assets"}
+orb-engine={path="../crates/orb-engine"}
+panel-ui={path="../crates/panel-ui"}
+critical-section="1"
+heapless="0.9"
+static_cell="2.1.1"
+[features]
+# Tests only: records the block in which each command was applied.
+trace=[]
+[profile.release]
+# Level 3 of this compiler corrupts the mixer audio.
+opt-level=2
+lto=true
+codegen-units=1
+panic="abort"
+debug=1

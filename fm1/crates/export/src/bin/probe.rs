@@ -1,0 +1,1 @@
+fn main(){let t=orb_engine::tables::Tables::new(false);let s=t.small();let mut o=[0u32;64];orb_engine::probe::run(&mut o,&s,&t);println!("{}",o.iter().map(|x|format!("{x}")).collect::<Vec<_>>().join(" "));}
