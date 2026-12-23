@@ -1,10 +1,11 @@
 ---
 id: TASK-389
 title: 'Decide: 1.x songs with 808 step values 2 and 3, which a 4.x song cannot keep'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-23T15:18:00Z'
+updated_date: '2026-12-23T16:25:00Z'
 labels:
   - decision
   - engine
@@ -39,6 +40,18 @@ Recommendation: C. Only hand-made files are affected, the render matches the ori
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The user picked an option, recorded with the date in the final summary
-- [ ] #2 The implementation of the choice, if any, is a task
+- [x] #1 The user picked an option, recorded with the date in the final summary
+- [x] #2 The implementation of the choice, if any, is a task
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Checked 2026-12-23: every distinct 1.x song in the git history of the user's collection was read in memory with tools/rb1x.py (nothing copied): 1236 songs, all 909 of the old manifest among them. 808 step values: 0 in 7185652 steps, 1 in 408332, 2 or 3 in none. Control: tests/songs/rb1x/songs/808_values.rbs gives 41 twos and 40 threes. This replaces the earlier note, which rested on the smaller collection of 2026-10-27.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided by the user on 2026-12-23: option C, keep the behavior and record it. orb renders 808 step values 2 and 3 of a 1.x song as the original does; they become 1 when a saved song is reopened and in orb to-json. It is recorded in docs/song_load.md 12.4 and docs/song_json.md. None of the 1236 real 1.x songs checked holds such a value. No implementation task is needed.
+<!-- SECTION:FINAL_SUMMARY:END -->
