@@ -453,6 +453,7 @@ fn the_edit_menu_has_the_standalones_items_without_shortcuts() {
     let texts = h.texts.join("|");
     let items = [
         "Undo",
+        "Redo",
         "Cut Pattern",
         "Copy Pattern",
         "Paste Pattern",
@@ -584,6 +585,62 @@ fn the_edit_menu_opens_a_303_pattern_editor(k: usize) {
     h.frame(vec![]);
     assert_eq!(h.app.link.as_ref().unwrap().pattern(k, p), &before[..]);
     assert_eq!(h.app.undo_name(), None);
+    // Edit > Redo Edit Pattern makes it again, into the state
+    h.open_menu_with("Redo Edit Pattern");
+    let (r, enabled) = h.app.edit_item("Redo").expect("drawn");
+    assert!(enabled);
+    h.click(r.center());
+    h.frame(vec![]);
+    assert_eq!(h.app.link.as_ref().unwrap().pattern(k, p), &after[..]);
+    let at = after.len() * p as usize;
+    let state = h.params.main().doc.patterns[k][at..][..after.len()].to_vec();
+    assert_eq!(state, after);
+}
+
+/// task-386: the history goes on in the next editor window, is not in the saved state, and ends
+/// with the song: a state restore while no window is open, File > New and File > Open.
+#[test]
+fn the_history_outlives_the_window_and_not_the_song() {
+    let mut h = Harness::new(with("303_accent0"));
+    let state = |h: &Harness| h.params.main().doc.patterns.clone();
+    let base = state(&h);
+    h.app.command(orb_ui::menu::Cmd::ClearPattern);
+    h.frame(vec![]);
+    let cleared = state(&h);
+    assert_ne!(cleared, base);
+    // the window closes and opens again (`EditorApp::close` and its `build`)
+    let reopen = |h: &mut Harness| {
+        let kept = h.app.take_history().unwrap();
+        h.params.keep_history(kept);
+        let gui = GuiContext::new(h.host.clone());
+        h.app = editor_app(h.params.clone(), gui, settings());
+    };
+    reopen(&mut h);
+    let kept = h.params.take_history().expect("the same song");
+    h.app.set_history(kept);
+    h.frame(vec![]);
+    assert_eq!(h.app.undo_name(), Some("Clear Pattern"));
+    h.app.command(orb_ui::menu::Cmd::Undo);
+    h.frame(vec![]);
+    assert_eq!(state(&h), base);
+    assert_eq!(h.app.redo_name(), Some("Clear Pattern"));
+    assert!(h.params.take_history().is_none(), "taken once");
+    // another song in between
+    reopen(&mut h);
+    h.app.new_song();
+    h.frame(vec![]);
+    assert!(h.params.take_history().is_none());
+    // File > New, also of a song with the same patterns
+    for _ in 0..2 {
+        h.app.command(orb_ui::menu::Cmd::ClearPattern);
+        h.frame(vec![]);
+        h.app.command(orb_ui::menu::Cmd::Undo);
+        h.frame(vec![]);
+        assert_eq!(h.app.redo_name(), Some("Clear Pattern"));
+        h.app.new_song();
+        h.frame(vec![]);
+        assert_eq!((h.app.undo_name(), h.app.redo_name()), (None, None));
+    }
 }
 
 /// task-379: the 303 editor's randomizer works in the plugin's editor, and its overlay never
@@ -2577,5 +2634,43 @@ mod close {
             assert!(old.exists(), "no clip is deleted");
             one_gesture(&calls(&h), &knob);
         }
+    }
+}
+
+/// task-386's review: with the window open, a state the host restores is another song for Undo,
+/// also when it holds the same patterns; a change of the mod is not.
+#[test]
+fn a_restored_state_clears_the_history_and_a_mod_keeps_it() {
+    let mut h = Harness::new(with("303_accent0"));
+    let names = |h: &Harness| (h.app.undo_name(), h.app.redo_name());
+    h.app.command(orb_ui::menu::Cmd::ClearPattern);
+    h.frame(vec![]);
+    assert_eq!(names(&h), (Some("Clear Pattern"), None));
+    // the mod
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.rbm");
+    std::fs::write(&path, test_mod()).unwrap();
+    for kit in [UiKit::Mod(path), UiKit::Standard] {
+        h.app.use_kit(kit);
+        h.process(&[]);
+        h.frame(vec![]);
+        assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+        assert_eq!(names(&h), (Some("Clear Pattern"), None), "a mod change");
+    }
+    // the state as it is, so with the same patterns: with a step to undo, then with one to redo
+    for undone in [false, true] {
+        if undone {
+            h.app.command(orb_ui::menu::Cmd::PatternEditor(0));
+            h.app.command(orb_ui::menu::Cmd::DuplicatePattern);
+            h.app.command(orb_ui::menu::Cmd::Undo);
+            h.frame(vec![]);
+            assert_eq!(names(&h), (None, Some("Duplicate Pattern")));
+        }
+        let patterns = h.params.main().doc.patterns.clone();
+        let state = h.params.serialize_fields();
+        h.params.deserialize_fields(&state);
+        h.frame(vec![]);
+        assert_eq!(h.params.main().doc.patterns, patterns);
+        assert_eq!(names(&h), (None, None), "undone: {undone}");
     }
 }

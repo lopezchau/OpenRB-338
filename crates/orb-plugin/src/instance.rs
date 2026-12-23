@@ -823,6 +823,9 @@ pub struct OrbParams {
     intro_played: AtomicBool,
     /// The value of the drag going on in the editor.
     pub(crate) held: crate::gesture::Held,
+    /// The Undo and Redo steps of the closed editor and the revision they are about (runtime
+    /// only, never saved; task-386).
+    history: Mutex<Option<(u64, orb_ui::history::History)>>,
 }
 
 impl Default for OrbParams {
@@ -849,6 +852,7 @@ impl OrbParams {
             restored: AtomicBool::new(false),
             intro_played: AtomicBool::new(false),
             held: Default::default(),
+            history: Mutex::new(None),
         }
     }
 
@@ -857,6 +861,19 @@ impl OrbParams {
     /// ever loaded into it. Calling it counts as the editor starting the animation.
     pub fn take_intro(&self) -> bool {
         !self.intro_played.swap(true, Ordering::AcqRel) && !self.restored.load(Ordering::Acquire)
+    }
+
+    /// Keeps the editor's history while no window is open.
+    pub fn keep_history(&self, h: orb_ui::history::History) {
+        let mut kept = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        *kept = Some((self.revision(), h));
+    }
+
+    /// The history kept, once, unless the song was changed meanwhile (a state restore).
+    pub fn take_history(&self) -> Option<orb_ui::history::History> {
+        let mut kept = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        let (revision, h) = kept.take()?;
+        (revision == self.revision()).then_some(h)
     }
 
     /// The song's revision: it changes at each load, File > New and state restore.

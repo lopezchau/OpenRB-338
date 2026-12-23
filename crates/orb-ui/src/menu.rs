@@ -7,9 +7,9 @@
 //!   As, Info ([`crate::info`]), Export loop as audio file. The browser (task-046) returns paths
 //!   only; the writes happen here and their errors are shown in the message box
 //!   ([`crate::error_box`]).
-//! - **Edit**: Undo (one level), Cut, Copy, Paste, Duplicate and Clear Pattern on the focused
-//!   pattern editor's pattern, else on the focused row's selected pattern ([`App::undo`],
-//!   [`App::copy_pattern`], [`App::paste_pattern`], [`App::duplicate_pattern`],
+//! - **Edit**: Undo and Redo ([`crate::history`]), Cut, Copy, Paste, Duplicate and Clear Pattern on
+//!   the focused pattern editor's pattern, else on the focused row's selected pattern
+//!   ([`App::undo`], [`App::copy_pattern`], [`App::paste_pattern`], [`App::duplicate_pattern`],
 //!   [`App::clear_pattern`], [`App::pattern_target`], task-290), orb's own commands, and the 303-1,
 //!   303-2, 808 and 909 Pattern Editor... (Ctrl/Cmd+E on the focused row's,
 //!   [`crate::pattern_editor`], [`crate::drum_editor`]); the original's Initialize Loop and
@@ -49,6 +49,7 @@ use orb_engine::samples::SampleSet;
 use crate::app::App;
 use crate::browser::{ExportFormat, Mode};
 use crate::document::{self, Document};
+use crate::history::{Change, PatternStep};
 use crate::keys::KeyMode;
 use crate::link::{emptied_pattern, next_empty_pattern};
 use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
@@ -153,6 +154,8 @@ pub enum Cmd {
     SetPluginMode(crate::embed::PluginMode),
     /// Edit > Undo ([`App::undo`]).
     Undo,
+    /// Edit > Redo ([`App::redo`]).
+    Redo,
     /// Edit > 303-1 or 303-2 Pattern Editor..., by the 303 (0 or 1;
     /// [`App::open_pattern_editor`], tasks 274 and 290).
     PatternEditor(usize),
@@ -172,21 +175,6 @@ pub enum Cmd {
     /// Edit > Initialize Song from Pattern Mode, the original's command 307: asks first
     /// ([`App::init_song_ui`]).
     InitSong,
-}
-
-/// What Edit > Undo puts back: pattern `pattern` of row `row` held `bytes` before the command
-/// `what`; after a Duplicate, `select` is the pattern it came from, until the user selects a
-/// pattern ([`App::note_edits`]). With `tracks` it is an Initialize command's (task-306): the
-/// engine keeps the track lists from before it, and no pattern is involved (`row` is
-/// `usize::MAX`, so no pattern editor keeps it).
-#[derive(Clone, Debug)]
-pub struct Undo {
-    what: &'static str,
-    pub(crate) row: usize,
-    pub(crate) pattern: u8,
-    bytes: Vec<u8>,
-    select: Option<u8>,
-    tracks: bool,
 }
 
 /// The names of the four rows on the status line.
@@ -795,7 +783,6 @@ impl App {
             mod_name,
             kit,
         };
-        self.undo = None;
         self.events_seen = 0;
     }
 
@@ -1445,6 +1432,7 @@ impl App {
                 }
             }
             Cmd::Undo => self.undo(),
+            Cmd::Redo => self.redo(),
             Cmd::PatternEditor(k) => self.open_pattern_editor(k),
             Cmd::DrumEditor(m) => self.open_drum_editor(m),
             Cmd::CutPattern => self.copy_pattern(true),
@@ -1497,8 +1485,8 @@ impl App {
     }
 
     /// Writes `bytes` into pattern `p` of row `r` ([`crate::link::Link::set_pattern`]) for the
-    /// command `what`: when the pattern changes the song is modified and Undo puts its former
-    /// bytes back. False when it held `bytes` already.
+    /// command `what`: when the pattern changes the song is modified and the change is one step
+    /// of the history. False when it held `bytes` already.
     pub(crate) fn write_pattern(
         &mut self,
         r: usize,
@@ -1506,70 +1494,137 @@ impl App {
         bytes: &[u8],
         what: &'static str,
     ) -> bool {
+        self.write_pattern_as(r, p, bytes, what, false)
+    }
+
+    /// [`App::write_pattern`]; with `extend` the change belongs to the drag that made the last
+    /// step, which then takes both back.
+    pub(crate) fn write_pattern_as(
+        &mut self,
+        r: usize,
+        p: u8,
+        bytes: &[u8],
+        what: &'static str,
+        extend: bool,
+    ) -> bool {
         let Some(link) = &mut self.link else {
             return false;
         };
+        link.forward(&mut self.panel);
         let before = link.pattern(r, p).to_vec();
         let changed = link.set_pattern(r, p, bytes, &mut self.panel);
         if changed {
             self.doc.modified = true;
-            self.undo = Some(Undo {
-                what,
+            let step = PatternStep {
                 row: r,
                 pattern: p,
-                bytes: before,
+                before,
+                after: bytes.to_vec(),
                 select: None,
-                tracks: false,
-            });
+            };
+            link.history.pattern(what, step, extend);
         }
         changed
     }
 
-    /// The command Edit > Undo undoes ("Paste Pattern"); `None` when there is none.
+    /// The step Edit > Undo takes back ("Paste Pattern"); `None` when there is none, and while
+    /// record is on (its recording is a step only once it ends).
     pub fn undo_name(&self) -> Option<&'static str> {
-        self.undo.as_ref().map(|u| u.what)
+        let link = self.link.as_ref()?;
+        link.history
+            .undo_name()
+            .filter(|_| !self.panel.transport.recording)
     }
 
-    /// Edit > Undo, one level: the pattern the last Cut, Paste or Duplicate Pattern wrote gets
-    /// its former bytes back, and after a Duplicate the pattern it came from is selected again
-    /// (unless a pattern was selected since). The selection goes first: a pattern the row does
-    /// not select then reaches the engine only once the engine no longer plays it
+    /// The step Edit > Redo makes again, as [`App::undo_name`].
+    pub fn redo_name(&self) -> Option<&'static str> {
+        let link = self.link.as_ref()?;
+        link.history
+            .redo_name()
+            .filter(|_| !self.panel.transport.recording)
+    }
+
+    /// Edit > Undo: takes the last step of the history back ([`crate::history`]), which can
+    /// then be redone.
+    ///
+    /// A pattern gets its former bytes, and after a Duplicate the pattern it came from is
+    /// selected again (unless a pattern was selected since). The selection goes first: a pattern
+    /// the row does not select then reaches the engine only once the engine no longer plays it
     /// ([`crate::link::Link::set_pattern_unplayed`]), so a playing row never plays the emptied
-    /// copy for the rest of the bar. After Initialize Loop or Song (orb's addition, task-306)
-    /// the engine swaps the track lists it kept back in ([`orb_player::Command::UndoInit`]).
+    /// copy for the rest of the bar. After an Initialize command or a recording the engine puts
+    /// the former track lists back ([`orb_player::Command::TracksSwap`]).
     pub fn undo(&mut self) {
-        // the panel's pending edits go first, and may forget the undo
-        if self.pattern_target().is_none() {
+        self.travel(true);
+    }
+
+    /// Edit > Redo: makes the last undone step again.
+    pub fn redo(&mut self) {
+        self.travel(false);
+    }
+
+    fn travel(&mut self, back: bool) {
+        // the panel's pending edits go first: they are steps too
+        if self.pattern_target().is_none() || self.panel.transport.recording {
             return;
-        }
-        let Some(u) = self.undo.take() else {
-            return;
-        };
-        if u.tracks {
-            // orb's own (task-306): the engine swaps the kept track lists back and applies them
-            // at the position, as the command did
-            if let Some(link) = &mut self.link {
-                link.send([orb_player::Command::UndoInit]);
-                self.doc.modified = true;
-                self.status = Some(format!("{} undone", u.what));
-            }
-            return;
-        }
-        if let Some(p) = u.select {
-            // a click's selection: an edit, recorded in song mode with record on
-            self.select_pattern(u.row, p);
-            self.note_edits();
         }
         let Some(link) = &mut self.link else {
             return;
         };
-        let changed = if self.panel.rows[u.row].pattern == u.pattern {
-            link.set_pattern(u.row, u.pattern, &u.bytes, &mut self.panel)
+        let step = if back {
+            link.history.undo()
         } else {
-            link.set_pattern_unplayed(u.row, u.pattern, &u.bytes, &mut self.panel)
+            link.history.redo()
+        };
+        let Some(step) = step else {
+            return;
+        };
+        let done = if back { "undone" } else { "redone" };
+        let s = match step.change {
+            Change::Tracks(id) => {
+                link.send([orb_player::Command::TracksSwap(id)]);
+                self.doc.modified = true;
+                self.status = Some(format!("{} {done}", step.what));
+                return;
+            }
+            Change::Pattern(s) => s,
+        };
+        let (from, to) = s.select.unzip();
+        if back && let Some(p) = from {
+            self.select_own(s.row, p);
+        }
+        let shown = self.panel.rows[s.row].pattern == s.pattern;
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        let bytes = if back { &s.before } else { &s.after };
+        let changed = if shown {
+            link.set_pattern(s.row, s.pattern, bytes, &mut self.panel)
+        } else {
+            link.set_pattern_unplayed(s.row, s.pattern, bytes, &mut self.panel)
         };
         self.doc.modified |= changed;
-        self.status = Some(format!("{}: {} undone", ROW_NAMES[u.row], u.what));
+        // the pattern first, then its selection, as Duplicate does
+        if !back && let Some(p) = to {
+            self.select_own(s.row, p);
+        }
+        // a change the panel does not show names its pattern
+        let place = if shown || s.select.is_some() {
+            String::new()
+        } else {
+            format!(" in {}", pattern_name(s.pattern))
+        };
+        self.status = Some(format!("{}: {} {done}{place}", ROW_NAMES[s.row], step.what));
+    }
+
+    /// Selects pattern `p` of row `r` for a command: a click's selection, so it is an edit and
+    /// recorded in song mode with record on, but not one that makes a Duplicate's undo leave
+    /// the selection alone.
+    fn select_own(&mut self, r: usize, p: u8) {
+        self.select_pattern(r, p);
+        self.note_edits();
+        if let Some(link) = &mut self.link {
+            link.forward_own(&mut self.panel);
+        }
     }
 
     /// Edit > Copy Pattern, and with `cut` Cut Pattern: the target pattern
@@ -1673,24 +1728,24 @@ impl App {
         };
         let bytes = link.pattern(r, p).to_vec();
         let before = link.pattern(r, to).to_vec();
+        let Some(link) = &mut self.link else {
+            return;
+        };
         // the pattern first, then the selection: the engine never plays `to` before it holds it
-        self.write_pattern(r, to, &bytes, "Duplicate Pattern");
-        self.select_pattern(r, to);
-        // the selection goes now, so the next frame's selections are the user's (which make
-        // Undo leave the selection alone)
-        self.note_edits();
+        let changed = link.set_pattern(r, to, &bytes, &mut self.panel);
+        self.doc.modified |= changed;
+        self.select_own(r, to);
+        // a step also when `to` held the bytes already: an undo selects `p` again
         if let Some(link) = &mut self.link {
-            link.forward(&mut self.panel);
+            let step = PatternStep {
+                row: r,
+                pattern: to,
+                before,
+                after: bytes,
+                select: Some((p, to)),
+            };
+            link.history.pattern("Duplicate Pattern", step, false);
         }
-        // Undo selects `p` again, also when `to` held the bytes already
-        self.undo = Some(Undo {
-            what: "Duplicate Pattern",
-            row: r,
-            pattern: to,
-            bytes: before,
-            select: Some(p),
-            tracks: false,
-        });
         let (from, to) = (pattern_name(p), pattern_name(to));
         self.status = Some(format!("{row}: {from} duplicated to {to}"));
     }
@@ -1698,7 +1753,7 @@ impl App {
     /// Edit > Clear Pattern (no shortcut, task-290): the target pattern's steps are emptied as
     /// the editors' Clear empties them ([`emptied_pattern`]: the shuffle flag and the length
     /// stay), one write with Undo; the status line says "cleared" also when the pattern was
-    /// empty already (then nothing is written and the Undo stays).
+    /// empty already (then nothing is written, which is no step).
     pub fn clear_pattern(&mut self) {
         if let Some((r, p)) = self.pattern_target() {
             self.clear_pattern_at(r, p);
@@ -1747,27 +1802,12 @@ impl App {
         let Some(link) = &mut self.link else {
             return;
         };
-        // the engine copies its lists into this pool before the command, for Undo; made here,
-        // off the audio thread, with its whole capacity (task-306)
-        let snapshot = Box::new(orb_engine::seq::Pool::new());
-        link.send([if song {
-            orb_player::Command::InitSong(snapshot)
+        if song {
+            link.track_step("Initialize Song", orb_player::Command::InitSong);
         } else {
-            orb_player::Command::InitLoop(snapshot)
-        }]);
+            link.track_step("Initialize Loop", orb_player::Command::InitLoop);
+        }
         self.doc.modified = true;
-        self.undo = Some(Undo {
-            what: if song {
-                "Initialize Song"
-            } else {
-                "Initialize Loop"
-            },
-            row: usize::MAX,
-            pattern: 0,
-            bytes: Vec::new(),
-            select: None,
-            tracks: true,
-        });
         self.status = Some(
             if song {
                 "Song initialized from pattern mode"
@@ -1911,29 +1951,6 @@ impl App {
                 _ => true,
             }
         });
-        // any other edit of a pattern forgets what Undo would put back
-        let pattern_edited = events.iter().any(|e| {
-            use crate::model::Event;
-            match e {
-                Event::Set { id, .. } => {
-                    id.starts_with("pattern")
-                        && (id.ends_with(".shuffle") || id.ends_with(".steps"))
-                }
-                Event::Press { .. } | Event::Pattern { .. } => false,
-                _ => true,
-            }
-        });
-        if pattern_edited {
-            self.undo = None;
-        }
-        // after the user selects a pattern, Undo of a Duplicate leaves the selection alone
-        if events
-            .iter()
-            .any(|e| matches!(e, crate::model::Event::Pattern { .. }))
-            && let Some(u) = &mut self.undo
-        {
-            u.select = None;
-        }
         self.doc.modified |= edited;
         // with a player the events are drained at the sync that follows
         self.events_seen = if self.link.is_some() {
@@ -2278,12 +2295,16 @@ impl App {
             let song = self.link.is_some();
             // "Undo Paste Pattern": the item names what it undoes (in a plugin's editor too,
             // with no shortcut text: it takes no keys; task-274)
-            let what = self.undo_name().filter(|_| song);
-            let text = what.map_or("Undo".into(), |w| format!("Undo {w}"));
-            let r = item_if(ui, what.is_some(), &text, key(&shortcuts::UNDO));
-            self.edit_items.push(("Undo", r.rect, what.is_some()));
-            if r.clicked() {
-                *cmd = Some(Cmd::Undo);
+            for (text, what, sc, c) in [
+                ("Undo", self.undo_name(), &shortcuts::UNDO, Cmd::Undo),
+                ("Redo", self.redo_name(), &shortcuts::REDO, Cmd::Redo),
+            ] {
+                let name = what.map_or(text.into(), |w| format!("{text} {w}"));
+                let r = item_if(ui, what.is_some(), &name, key(sc));
+                self.edit_items.push((text, r.rect, what.is_some()));
+                if r.clicked() {
+                    *cmd = Some(c);
+                }
             }
             ui.separator();
             // the pattern commands, in a plugin's editor too (the user's review of task-274,

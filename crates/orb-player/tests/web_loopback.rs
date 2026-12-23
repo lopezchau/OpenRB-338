@@ -168,10 +168,28 @@ fn plays_as_the_native_player() {
     p.send(|| Command::Play);
     p.render(150);
 
-    // Initialize Song and its Undo
-    p.send(|| Command::InitSong(Box::new(orb_engine::seq::Pool::new())));
+    // Initialize Song and a recording pass, their Undo and Redo
+    use orb_engine::seq::steps::TrackStep;
+    p.send(|| Command::SongMode(true));
+    p.send(|| Command::InitSong(TrackStep::new(1)));
     p.render(10);
-    p.send(|| Command::UndoInit);
+    p.send(|| Command::Record(true));
+    p.send(|| Command::RecordPass(TrackStep::new(2)));
+    p.send(|| Command::DeviceParam {
+        device: Device::Tb303_2,
+        ctrl: 5,
+        value: 33,
+    });
+    p.render(60);
+    p.send(|| Command::Record(false));
+    p.render(10);
+    assert_eq!(p.web.snapshot().steps.changed(2), Some(true));
+    assert_eq!(p.web.snapshot().steps.done, 2);
+    for id in [2, 1, 1, 2] {
+        p.send(|| Command::TracksSwap(id));
+        p.render(10);
+    }
+    p.send(|| Command::TracksForget(1));
     p.render(10);
     p.send(|| Command::PreviewStop);
     p.send(|| Command::Stop);
@@ -512,4 +530,68 @@ fn a_waiting_song_started_by_a_new_worklet_has_the_offset_generation() {
     );
     assert_eq!(new.next_generation, new.generation);
     assert_eq!(p.web.tracks().generation, new.next_generation);
+}
+
+/// While the context does not run (no quantum) the worklet applies the commands as they arrive
+/// (`Host::idle`): the edits of the tracks and their Undo steps come back to the UI, the song
+/// neither moves nor sounds, and at the first quantum it plays as if nothing had waited.
+#[test]
+fn commands_are_applied_while_the_context_is_suspended() {
+    use orb_engine::seq::steps::TrackStep;
+    let mut p = Pair::new();
+    let s = song(&manifest()["shipped"]["Calm"]);
+    let e = p.native.0.build(&s, Some(samples())).unwrap();
+    assert!(p.native.0.send(Command::Load(e)).is_ok());
+    let e = p.web.build(&s, Some(samples())).unwrap();
+    assert!(p.web.send(Command::Load(e)).is_ok());
+    p.render(16);
+    let tick = p.web.snapshot().tick;
+    let idle = |p: &mut Pair| {
+        p.host.lock().unwrap().idle();
+        p.native.1.idle();
+        let (web, native) = (*p.web.snapshot(), *p.native.0.snapshot());
+        assert_eq!(web.steps, native.steps);
+        assert_eq!((web.tick, web.playing), (native.tick, native.playing));
+        assert_eq!(p.web.tracks().events, p.native.0.tracks().events);
+        assert_eq!(p.web.unapplied(), 0);
+    };
+    p.send(|| Command::SongMode(true));
+    let before = p.web.tracks().events.clone();
+    for id in 1..=3 {
+        p.send(|| Command::InitSong(TrackStep::new(id)));
+        idle(&mut p);
+        assert_eq!(p.web.snapshot().steps.done, id);
+    }
+    assert_ne!(p.web.tracks().events, before);
+    p.send(|| Command::TracksSwap(1));
+    p.send(|| Command::Play);
+    idle(&mut p);
+    assert_eq!(p.web.tracks().events, before, "undone");
+    for _ in 0..50 {
+        idle(&mut p);
+    }
+    assert!(p.web.snapshot().playing);
+    assert_eq!(p.web.snapshot().tick, tick, "the song stands");
+    // the context runs: the same samples as natively
+    p.send(|| Command::TracksSwap(1));
+    p.render(400);
+    assert!(p.web.snapshot().tick > tick);
+}
+
+/// Undo steps whose messages arrive without a quantum or an idle call between them are applied
+/// every 16, so their pools do not pile up.
+#[test]
+fn a_burst_of_undo_steps_is_applied_as_it_arrives() {
+    use orb_engine::seq::steps::TrackStep;
+    use orb_player::worklet::MAX_STEPS_WAITING;
+    let mut p = Pair::new();
+    p.render(16);
+    p.send(|| Command::SongMode(true));
+    for id in 1..=500 {
+        assert!(p.web.send(Command::InitSong(TrackStep::new(id))).is_ok());
+        assert!(p.web.send(Command::TracksForget(id)).is_ok());
+        let done = p.web.snapshot().steps.done as usize;
+        assert!(id as usize - done < MAX_STEPS_WAITING, "{id} {done}");
+    }
+    assert!(p.web.take_errors().is_empty());
 }

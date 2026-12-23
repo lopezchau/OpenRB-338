@@ -1117,7 +1117,7 @@ fn refresh_chases_in_song_mode_only() {
     assert_eq!(r.seq.pos, 30.0);
 }
 
-/// The cost of msg 29's track work, orb's Undo snapshot and its Undo on a song of 99000
+/// The cost of msg 29's track work, orb's Undo step and its Undo on a song of 99000
 /// events, which orb runs in the audio callback (`cargo test --release -p orb-engine --lib --
 /// --ignored init_cost --nocapture`).
 #[test]
@@ -1130,10 +1130,10 @@ fn init_cost() {
             .collect();
         assert!(s.add_events(t, &evs));
     }
-    // orb's Undo (task-306): the snapshot copy before the command, in the callback
-    let mut snapshot = Pool::new();
+    // orb's Undo (tasks 306 and 386): the copy before the command, in the callback
+    let step = steps::TrackStep::new(1);
     let t0 = std::time::Instant::now();
-    snapshot.copy_from(&s.pool);
+    s.begin_step(step);
     let copy_cost = t0.elapsed();
     let t0 = std::time::Instant::now();
     s.clear_range(768 * 100, 768 * 200);
@@ -1143,19 +1143,216 @@ fn init_cost() {
         }
     }
     let loop_cost = t0.elapsed();
+    let t0 = std::time::Instant::now();
+    s.end_step();
+    let end_cost = t0.elapsed();
     // the Undo: one swap, the applied pointers and the song-mode chase at the position
     let mut d = probes(&Log::default());
     s.set_song_mode(1, &mut d);
     s.pos = 768.0 * 150.0;
     let t0 = std::time::Instant::now();
-    s.swap_pool(&mut snapshot, &mut d);
+    assert!(s.swap_step(1, &mut d));
     let undo_cost = t0.elapsed();
     assert_eq!(s.pool.used(), 99_000);
     let t0 = std::time::Instant::now();
     s.clear_tracks();
     println!(
-        "snapshot {copy_cost:?}, loop {loop_cost:?}, undo {undo_cost:?}, song {:?}, nodes left {}",
+        "copy {copy_cost:?}, loop {loop_cost:?}, compare {end_cost:?}, undo {undo_cost:?}, \
+         song {:?}, nodes left {}",
         t0.elapsed(),
         s.pool.used()
     );
+}
+
+// ---- orb's Undo steps (seq/steps.rs, task-386) ---------------------------------------------
+
+fn track_lists(s: &Sequencer) -> Vec<Vec<Event>> {
+    (0..TRACKS).map(|i| s.events(i).to_vec()).collect()
+}
+
+/// A song-mode song looping bar 0, with an event of controller 3 at tick 0.
+fn step_song(d: &mut Devices) -> Sequencer {
+    let mut s = Sequencer::default();
+    assert!(s.add_events(1, &[tev(0, 3, 10)]));
+    s.set_song_mode(1, d);
+    s.set_loop_on(1);
+    s
+}
+
+/// Renders until the loop has wrapped `n` times, moving controller 3 once per round.
+fn rounds(s: &mut Sequencer, d: &mut Devices, n: u32) {
+    let mut seen = 0;
+    let mut v = 0;
+    while seen < n {
+        let before = s.tick_pos();
+        s.tick(d).unwrap();
+        if before < 400 && s.tick_pos() >= 400 {
+            v += 1;
+            s.record_hook(Device::Tb303_1, 3, 40 + v);
+        }
+        seen += u32::from(s.tick_pos() < before);
+    }
+}
+
+/// Every loop round of a recording is in the one step; its undo and redo give the lists node
+/// for node, and the step before it stays exact.
+#[test]
+fn a_recording_pass_is_one_step_over_its_loop_rounds() {
+    let mut d = probes(&Log::default());
+    let mut s = step_song(&mut d);
+    let first = track_lists(&s);
+    s.begin_step(steps::TrackStep::new(1));
+    s.track_mut(2).insert(768, 5, 1);
+    s.end_step();
+    assert_eq!(s.steps_report().changed(1), Some(true));
+    let before = track_lists(&s);
+    s.set_record(1, &mut d);
+    s.begin_pass(steps::TrackStep::new(2));
+    s.play(&mut d);
+    rounds(&mut s, &mut d, 3);
+    assert_eq!(s.merges, 3, "each wrap merges");
+    s.record_hook(Device::Tb303_1, 4, 99);
+    assert_eq!(s.steps_report().done, 1, "still recording");
+    assert!(!s.swap_step(1, &mut d), "no undo while recording");
+    s.set_record(0, &mut d);
+    assert_eq!(s.steps_report(), steps::Report { done: 2, kept: 3 });
+    let after = track_lists(&s);
+    assert_ne!(after, before);
+    for _ in 0..2 {
+        assert!(s.swap_step(2, &mut d));
+        assert_eq!(track_lists(&s), before);
+        assert!(s.swap_step(1, &mut d));
+        assert_eq!(track_lists(&s), first);
+        assert!(s.swap_step(1, &mut d));
+        assert_eq!(track_lists(&s), before);
+        assert!(s.swap_step(2, &mut d));
+        assert_eq!(track_lists(&s), after);
+    }
+}
+
+/// The song end turns record off inside the clock: the pass ends there.
+#[test]
+fn the_song_end_ends_the_pass() {
+    let mut d = probes(&Log::default());
+    let mut s = step_song(&mut d);
+    s.set_loop_on(0);
+    s.locate(766_464, &mut d);
+    s.set_record(1, &mut d);
+    s.begin_pass(steps::TrackStep::new(1));
+    s.play(&mut d);
+    s.record_hook(Device::Tb303_1, 3, 77);
+    while s.globals.play != 0 {
+        s.tick(&mut d).unwrap();
+    }
+    assert_eq!(s.globals.byte2, 0);
+    assert_eq!(s.steps_report().changed(1), Some(true));
+}
+
+/// A pass that recorded nothing, or only the value the track has there, and a write that
+/// changed nothing are reported and not kept; their pools come back.
+#[test]
+fn empty_steps_are_not_kept() {
+    let mut d = probes(&Log::default());
+    let mut s = step_song(&mut d);
+    // record is off: the pass ends at once
+    s.begin_pass(steps::TrackStep::new(1));
+    assert_eq!(s.steps_report().done, 1);
+    s.set_record(1, &mut d);
+    s.begin_pass(steps::TrackStep::new(2));
+    s.set_record(0, &mut d);
+    assert_eq!(s.steps_report().done, 2);
+    s.locate(384, &mut d);
+    s.set_record(1, &mut d);
+    s.begin_pass(steps::TrackStep::new(3));
+    s.record_hook(Device::Tb303_1, 3, 10);
+    s.set_record(0, &mut d);
+    assert_eq!(s.steps_report().done, 3);
+    s.begin_step(steps::TrackStep::new(4));
+    s.end_step();
+    assert_eq!(s.steps_report().done, 4);
+    assert_eq!(s.steps_report().kept, 0);
+    assert_eq!(s.steps_held(), 0);
+    assert_eq!(std::iter::from_fn(|| s.take_spent()).count(), 4);
+}
+
+/// A write during a pass ends it, and the recording not merged yet is the next pass's.
+#[test]
+fn a_write_splits_a_pass() {
+    let mut d = probes(&Log::default());
+    let mut s = step_song(&mut d);
+    let mut points = vec![track_lists(&s)];
+    s.set_record(1, &mut d);
+    s.begin_pass(steps::TrackStep::new(1));
+    s.play(&mut d);
+    rounds(&mut s, &mut d, 1);
+    points.push(track_lists(&s));
+    s.record_hook(Device::Tb303_1, 6, 50);
+    s.begin_step(steps::TrackStep::new(2));
+    s.clear_tracks();
+    s.end_step();
+    points.push(track_lists(&s));
+    s.begin_pass(steps::TrackStep::new(3));
+    s.set_record(0, &mut d);
+    points.push(track_lists(&s));
+    assert_eq!(s.steps_report(), steps::Report { done: 3, kept: 7 });
+    for i in (1..4).rev() {
+        assert!(s.swap_step(i, &mut d));
+        assert_eq!(track_lists(&s), points[i as usize - 1]);
+    }
+    for i in 1..4 {
+        assert!(s.swap_step(i, &mut d));
+        assert_eq!(track_lists(&s), points[i as usize]);
+    }
+}
+
+/// An undo applies only the controllers whose value at the position it changes.
+#[test]
+fn an_undo_leaves_the_controllers_it_does_not_change() {
+    let log = Log::default();
+    let mut d = probes(&log);
+    let mut s = step_song(&mut d);
+    s.track_mut(1).insert(0, 4, 20);
+    s.begin_step(steps::TrackStep::new(1));
+    s.track_mut(1).insert(0, 3, 11);
+    s.end_step();
+    log.borrow_mut().clear();
+    assert!(s.swap_step(1, &mut d));
+    let applied = log.borrow().clone();
+    assert_eq!(applied.len(), 1, "{applied:?}");
+}
+
+/// The room counts every pool, the ones waiting to be dropped too.
+#[test]
+fn the_steps_have_room_for_a_fixed_number_of_pools() {
+    let mut s = Sequencer::default();
+    let mut id = 0;
+    while s.step_room() {
+        id += 1;
+        s.begin_step(steps::TrackStep::new(id));
+        s.track_mut(0).insert(24 * id as i32, 1, 1);
+        s.end_step();
+    }
+    assert_eq!(id as usize, steps::STEP_POOLS);
+    s.forget_step(1);
+    assert!(!s.step_room());
+    assert!(s.take_spent().is_some());
+    assert!(s.step_room());
+}
+
+#[test]
+fn the_report_tells_the_last_128_steps() {
+    let mut r = steps::Report::default();
+    assert_eq!(r.changed(1), None);
+    // a new song's first step has a high id
+    r.add(1000, true);
+    r.add(1001, false);
+    assert_eq!(
+        (r.changed(1000), r.changed(1001)),
+        (Some(true), Some(false))
+    );
+    assert_eq!((r.changed(999), r.changed(1002)), (Some(false), None));
+    r.add(1127, true);
+    assert_eq!((r.changed(1000), r.changed(999)), (Some(true), None));
+    r.add(1128, true);
+    assert_eq!((r.changed(1000), r.changed(1127)), (None, Some(true)));
 }

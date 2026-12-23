@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use orb_engine::frame::{Activation, Devices, Engine};
-use orb_engine::seq::Pool;
+use orb_engine::seq::steps::TrackStep;
 use orb_engine::song::{Device, Song};
 use orb_engine::tables::Tables;
 
@@ -103,19 +103,24 @@ fn initialize_song_applies_the_pattern_values_at_once() {
     assert_eq!(after[..9], pattern[..9]);
 }
 
-/// orb's Undo of the commands (task-306, not the original's): the lists come back as they were.
+/// orb's Undo and Redo of the commands (tasks 306 and 386, not the original's): the lists come
+/// back as they were, and a second time as the command left them.
 #[test]
 fn undo_puts_the_tracks_back() {
     for name in ["init_loop.rbs", "init_zero.rbs"] {
         for command in [Engine::init_loop, Engine::init_song] {
             let mut e = loaded(name);
             let before = lists(&e);
-            assert!(e.keep_undo(Box::new(Pool::new())).is_none());
-            command(&mut e);
-            assert_ne!(lists(&e), before);
-            assert!(e.undo_init().is_some());
-            assert_eq!(lists(&e), before, "{name}");
-            assert!(e.undo_init().is_none(), "one level");
+            e.track_step(TrackStep::new(1), command);
+            let after = lists(&e);
+            assert_ne!(after, before);
+            for _ in 0..2 {
+                assert!(e.swap_step(1));
+                assert_eq!(lists(&e), before, "{name}");
+                assert!(e.swap_step(1));
+                assert_eq!(lists(&e), after, "{name}");
+            }
+            assert!(!e.swap_step(2), "no such step");
         }
     }
 }
@@ -151,11 +156,10 @@ fn undo_while_playing() {
             e.play();
         }
         run(&mut a, 20);
-        a.keep_undo(Box::new(Pool::new()));
-        command(&mut a);
+        a.track_step(TrackStep::new(1), command);
         run(&mut a, 20);
         let during = live(&mut a);
-        a.undo_init();
+        assert!(a.swap_step(1));
         assert!(a.playing());
         run(&mut a, 60);
         run(&mut b, 100);

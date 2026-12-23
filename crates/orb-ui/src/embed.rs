@@ -33,6 +33,7 @@ use orb_player::Snapshot;
 
 use crate::app::{App, View};
 use crate::document::Document;
+use crate::history::History;
 use crate::layout::{PANEL_H, PANEL_W};
 use crate::link::Link;
 use crate::menu::Cmd;
@@ -57,7 +58,8 @@ pub struct SongView {
 /// that the standalone app keeps by itself.
 pub trait Embed: Send {
     /// A number that changes when the plugin's song or state changes (a load, a state restore):
-    /// the panel then shows it anew ([`Embed::view`]).
+    /// the panel then shows it anew ([`Embed::view`]) and Undo starts over. [`Embed::set_mod`]
+    /// does not change it.
     fn revision(&self) -> u64;
     /// The plugin's song now.
     fn view(&mut self) -> SongView;
@@ -459,6 +461,19 @@ impl App {
         self.events_seen = 0;
         if let Some(link) = &mut self.link {
             link.reset_view(v.patterns, &v.snapshot, samples, &mut self.panel);
+        }
+    }
+
+    /// The history of the plugin's song, for the next window of its editor: the plugin keeps it
+    /// while no window is open, not in its state.
+    pub fn take_history(&mut self) -> Option<History> {
+        self.link.as_mut().map(|l| std::mem::take(&mut l.history))
+    }
+
+    /// Goes on with the history of the window before, whose song this still is.
+    pub fn set_history(&mut self, h: History) {
+        if let Some(link) = &mut self.link {
+            link.history = h;
         }
     }
 

@@ -1779,10 +1779,19 @@ fn undo_puts_back_what_paste_cut_and_duplicate_wrote() {
     assert_eq!(link_pattern(&h, 3, 1), a2);
     assert_eq!(h.app.panel.steps909[3][1], 2, "the strip shows A2 again");
     assert_eq!(h.app.status.as_deref(), Some("909: Paste Pattern undone"));
-    // one level: a second Undo does nothing
+    // a second Undo has nothing to do; Redo pastes again
     h.app.command(Cmd::Undo);
     assert_eq!(h.take_log(), vec![]);
     assert_eq!(h.app.undo_name(), None);
+    assert_eq!(h.app.redo_name(), Some("Paste Pattern"));
+    h.app.command(Cmd::Redo);
+    assert_eq!(h.take_log(), vec![pattern_msg(3, 1, &a1)]);
+    assert_eq!(h.app.status.as_deref(), Some("909: Paste Pattern redone"));
+    assert_eq!(
+        (h.app.undo_name(), h.app.redo_name()),
+        (Some("Paste Pattern"), None)
+    );
+    h.app.command(Cmd::Undo);
 
     // Cut A2
     h.app.command(Cmd::CutPattern);
@@ -1809,6 +1818,15 @@ fn undo_puts_back_what_paste_cut_and_duplicate_wrote() {
     assert_eq!(h.take_log(), vec![pattern_msg(3, 2, &empty)]);
     h.calls(2);
     assert_eq!(h.engine_patterns(3)[2 * 194..3 * 194], empty[..]);
+    // Redo: the copy, then its selection, as Duplicate sends them
+    h.app.command(Cmd::Redo);
+    h.frame(vec![]);
+    h.calls(2);
+    assert_eq!(
+        h.take_log(),
+        vec![pattern_msg(3, 2, &a1), dev(Device::Tr909, 74, &[1, 2])]
+    );
+    assert_eq!(h.app.panel.rows[3].pattern, 2);
 }
 
 #[test]
@@ -1937,7 +1955,7 @@ fn after_a_duplicate_a_selection_makes_undo_leave_the_selection_alone() {
 }
 
 #[test]
-fn an_undo_of_a_duplicate_while_recording_is_recorded_as_a_click_is() {
+fn undo_does_nothing_while_record_is_on() {
     let mut h = Harness::new();
     h.click("transport.mode");
     h.click("transport.record");
@@ -1948,50 +1966,70 @@ fn an_undo_of_a_duplicate_while_recording_is_recorded_as_a_click_is() {
     h.app.command(Cmd::DuplicatePattern);
     h.frame(vec![]);
     h.calls(160);
-    // Undo selects A3 again: recorded as the click's and the duplicate's selections are
+    assert_eq!(h.app.undo_name(), None);
+    h.take_log();
     h.app.command(Cmd::Undo);
     h.frame(vec![]);
-    assert_eq!(h.app.panel.rows[2].pattern, 2);
-    h.calls(160);
+    assert_eq!(h.take_log(), vec![]);
+    assert_eq!(h.app.panel.rows[2].pattern, 3);
     h.click("transport.record");
     h.calls(2);
-    let link = h.app.link.as_ref().unwrap();
-    let recorded: Vec<u8> = link.recorded_tracks().expect("the merge's tracks")
-        [Device::Tr808 as usize]
-        .iter()
-        .filter(|e| e.tick > 0 && e.ctrl == 1)
-        .map(|e| e.value)
-        .collect();
-    assert_eq!(recorded[..3], [2, 3, 2], "{recorded:?}");
+    // the recording is over: it is the last step, the Duplicate made in it the one before
+    let recorded = |h: &Harness| -> Vec<u8> {
+        h.app.link.as_ref().unwrap().loaded_tracks()[Device::Tr808 as usize]
+            .iter()
+            .filter(|e| e.tick > 0 && e.ctrl == 1)
+            .map(|e| e.value)
+            .collect()
+    };
+    assert_eq!(recorded(&h)[..2], [2, 3]);
+    assert_eq!(h.app.undo_name(), Some("Recording"));
+    h.app.command(Cmd::Undo);
+    h.calls(2);
+    assert!(recorded(&h).is_empty());
+    assert_eq!(h.app.undo_name(), Some("Duplicate Pattern"));
 }
 
 #[test]
-fn another_pattern_edit_a_new_song_and_an_open_forget_the_undo() {
+fn the_panels_pattern_edits_are_steps_and_a_new_song_and_an_open_clear_them() {
     let mut h = Harness::new();
     let o = layout::TR808_ORIGIN;
-    let edits: [&dyn Fn(&mut Harness); 5] = [
-        // an 808 step, the length, the shuffle flag, a 303 step, the 303's Clear
-        &|h| h.click_at(Pos2::new(o.0 + 16.0 + 8.0, o.1 + 99.0)),
-        &|h| h.click("pattern3.steps_down"),
-        &|h| h.click("pattern3.shuffle"),
-        &|h| h.click("tb303_1.key3"),
-        &|h| h.click("tb303_1.clear"),
+    type Edit<'a> = (&'a str, &'a dyn Fn(&mut Harness));
+    let edits: [Edit; 5] = [
+        ("Edit Pattern", &|h| {
+            h.click_at(Pos2::new(o.0 + 16.0 + 8.0, o.1 + 99.0))
+        }),
+        ("Pattern Length", &|h| h.click("pattern3.steps_down")),
+        ("Pattern Shuffle", &|h| h.click("pattern3.shuffle")),
+        ("Edit Pattern", &|h| h.click("tb303_1.key3")),
+        ("Clear Pattern", &|h| h.click("tb303_1.clear")),
     ];
-    let a1 = full_pattern(2, 1);
-    for (i, edit) in edits.iter().enumerate() {
-        set_pattern(&mut h, 2, 0, &a1);
-        set_pattern(&mut h, 2, 1, &orb_ui::link::emptied_pattern(2, &a1));
-        select(&mut h, 2, 0);
-        h.app.command(Cmd::CopyPattern);
-        select(&mut h, 2, 1);
-        h.app.command(Cmd::PastePattern);
-        assert_eq!(h.app.undo_name(), Some("Paste Pattern"), "edit {i}");
+    let all = |h: &Harness| {
+        let l = h.app.link.as_ref().unwrap();
+        (0..4).map(|r| l.pattern(r, 0).to_vec()).collect::<Vec<_>>()
+    };
+    set_pattern(&mut h, 2, 0, &full_pattern(2, 1));
+    let mut points = vec![all(&h)];
+    for (i, (name, edit)) in edits.iter().enumerate() {
         edit(&mut h);
-        assert_eq!(h.app.undo_name(), None, "edit {i}");
-        h.take_log();
+        assert_eq!(h.app.undo_name(), Some(*name), "edit {i}");
+        assert_eq!(h.app.link.as_ref().unwrap().history.len(), (i + 1, 0));
+        points.push(all(&h));
+        assert_ne!(points[i], points[i + 1], "edit {i}");
+    }
+    for i in (0..5).rev() {
         h.app.command(Cmd::Undo);
-        h.frame(vec![]);
-        assert_eq!(h.take_log(), vec![], "edit {i}");
+        h.calls(2);
+        assert_eq!(all(&h), points[i], "undo of edit {i}");
+        for (r, want) in points[i].iter().enumerate() {
+            assert_eq!(h.engine_patterns(r)[..want.len()], want[..], "row {r}");
+        }
+    }
+    for (i, (name, _)) in edits.iter().enumerate() {
+        assert_eq!(h.app.redo_name(), Some(*name));
+        h.app.command(Cmd::Redo);
+        h.calls(2);
+        assert_eq!(all(&h), points[i + 1], "redo of edit {i}");
     }
     // a selection is not an edit of a pattern
     h.app.panel.focus = 2;
@@ -2000,14 +2038,18 @@ fn another_pattern_edit_a_new_song_and_an_open_forget_the_undo() {
     assert_eq!(h.app.undo_name(), Some("Cut Pattern"));
     // File > New builds the drum machines with the app's kit, as the app has it
     h.app.samples = Some(samples());
+    h.app.command(Cmd::Undo);
     h.app.new_now();
     assert_eq!(h.app.undo_name(), None, "File > New");
+    assert_eq!(h.app.redo_name(), None, "File > New");
     h.app.panel.focus = 3;
     set_pattern(&mut h, 3, 0, &full_pattern(3, 1));
     h.app.command(Cmd::CutPattern);
+    h.app.command(Cmd::ClearPattern);
     h.app.open_now(&root().join("tests/songs/shipped/Calm.rbs"));
     assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
     assert_eq!(h.app.undo_name(), None, "an open");
+    assert_eq!(h.app.redo_name(), None, "an open");
 }
 
 #[test]
@@ -2030,15 +2072,18 @@ fn a_command_takes_the_panels_pending_edits_first() {
             dev(Device::Tr808, 57, &[1, 1]),
         ]
     );
-    // a pending edit forgets the undo before Undo runs
+    // a pending edit is the step that Undo takes back
     assert_eq!(h.app.undo_name(), Some("Duplicate Pattern"));
     h.app.panel.set_step808(5, true);
     h.app.command(Cmd::Undo);
     h.frame(vec![]);
-    assert_eq!(h.app.undo_name(), None);
+    assert_eq!(h.app.undo_name(), Some("Duplicate Pattern"));
     assert_eq!(
         h.take_log(),
-        vec![dev(Device::Tr808, 62, &[1, 5, i as u8, 1])]
+        vec![
+            dev(Device::Tr808, 62, &[1, 5, i as u8, 1]),
+            pattern_msg(2, 1, &copy)
+        ]
     );
     assert_eq!(h.app.panel.rows[2].pattern, 1);
 }

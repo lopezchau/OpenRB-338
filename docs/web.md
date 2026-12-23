@@ -85,6 +85,21 @@ one runs an engine call.
   worklet's message handler). The UI side's build of a shipped song took 1.0 ms in Chrome; the
   worklet's is the same work.
 
+**While the context does not run** (before the first gesture, suspended, interrupted) there are no
+quanta, but the messages still reach the processor. When none was rendered for 200 ms
+(`IDLE_MS`, by `Date.now()`: `currentTime` stands), `processor.js` calls `orb_idle` after each
+message. `Host::idle` applies the commands and posts the snapshot and the changed tracks. It
+renders nothing, and the song neither starts nor moves. Messages and quanta share one thread, so
+it never runs inside a quantum. So an edit of the tracks shows and is saved before the audio
+starts, and the pools of the Undo steps (800 kB each) are freed as the UI forgets them. If the
+messages come in a burst, the commands are applied at the latest when 16 with a step wait
+(`MAX_STEPS_WAITING`). Such a snapshot has a wire tag of its own (5): it does not count as a sign
+that the worklet renders, so a dead `process()` in a running context is still found (section 4.1).
+Checked in Brave via the extension (it reports itself as Chrome 159, macOS, 2026-12-23), with the
+context held suspended from its creation and the gesture listeners blocked: no quantum ran, yet a
+pattern choice, Song mode, Initialize Song, Undo and Redo were applied and shown and nothing stayed
+unapplied; the bar stood at 1. Then a gesture resumed the context and the song played.
+
 ## 4. Starting and resuming
 
 Browsers keep an `AudioContext` suspended until a user gesture. `WebOutput` listens to
@@ -255,7 +270,9 @@ that.
 
 After a stop the song plays again from the start of the bar where it stopped (the engine's Stop
 locates there). The worklet's engine starts with fresh device state: the tails of the delay and the sounding notes
-are lost, and so is an Undo of an Initialize command, which the old engine held.
+are lost. So are the Undo steps of the Initialize commands and the recordings, which the old
+engine held, and the steps that can only be reached through one of them; the pattern edits made
+since the last of them can still be undone (`History::tracks_lost`).
 
 **Testing aids.** These stay in the build, since the user's iPhone check needs them:
 

@@ -24,6 +24,10 @@ use crate::{Audio, Command, Player, Preview, RATE};
 /// The largest render quantum [`Host::render`] takes, in frames (the AudioWorklet's is 128).
 pub const MAX_QUANTUM: usize = 4096;
 
+/// The most messages with an Undo step (each a pool of 800 kB) taken between two engine calls:
+/// the last of them applies the commands ([`Host::idle`]), whatever the audio does.
+pub const MAX_STEPS_WAITING: usize = 16;
+
 /// The worklet's state.
 pub struct Host {
     rate: u32,
@@ -33,6 +37,8 @@ pub struct Host {
     kits: HashMap<u32, Arc<SampleSet>>,
     /// Commands the player's queue did not take yet, in order.
     backlog: VecDeque<Command>,
+    /// The commands with an Undo step taken since the last ones were applied.
+    steps: usize,
     /// The messages taken so far.
     received: u64,
     /// The frames of the last snapshot sent.
@@ -60,6 +66,7 @@ impl Host {
             resample,
             kits: HashMap::new(),
             backlog: VecDeque::new(),
+            steps: 0,
             received: 0,
             sent_frames: None,
             sent_tracks: None,
@@ -110,7 +117,13 @@ impl Host {
             ToWorklet::KitDrop(id) => {
                 self.kits.remove(&id);
             }
-            ToWorklet::Command(c) => self.backlog.push_back(c),
+            ToWorklet::Command(c) => {
+                self.steps += usize::from(matches!(
+                    c,
+                    Command::InitSong(_) | Command::InitLoop(_) | Command::RecordPass(_)
+                ));
+                self.backlog.push_back(c);
+            }
             ToWorklet::Load(l) => match self.build(&l) {
                 Ok(e) => self.backlog.push_back(Command::Load(e)),
                 Err(e) => return self.fail(e),
@@ -133,6 +146,35 @@ impl Host {
             },
         }
         self.flush();
+        if self.steps >= MAX_STEPS_WAITING {
+            self.idle();
+        }
+    }
+
+    /// Applies the commands taken so far and queues the state for the UI, without rendering:
+    /// for messages that arrive while no quantum runs (the context is suspended or
+    /// interrupted). The script calls it between quanta only. The song does not start or move
+    /// ([`Audio::idle`]), and Undo's pools are freed.
+    pub fn idle(&mut self) {
+        if self.failed {
+            return;
+        }
+        let mut left = usize::MAX;
+        loop {
+            // drops the pools let go of
+            self.flush();
+            let Some((_, a)) = &mut self.player else {
+                return;
+            };
+            let now = self.backlog.len() + a.waiting();
+            // none left, or one that needs an engine call first
+            if now == 0 && left != usize::MAX || now >= left {
+                break;
+            }
+            left = now;
+            a.idle();
+        }
+        self.publish(self.received, true);
     }
 
     /// The engine of a [`wire::Load`] (of [`ToWorklet::Load`] or [`ToWorklet::Next`]).
@@ -202,22 +244,25 @@ impl Host {
             l[i] = lr[0];
             r[i] = lr[1];
         }
-        self.publish(received);
+        self.publish(received, false);
         &self.planar[..2 * frames]
     }
 
-    /// Queues the snapshot after a new engine call, and the tracks when they changed.
-    fn publish(&mut self, received: u64) {
+    /// Queues the snapshot after a new engine call (or [`Host::idle`]), and the tracks when they
+    /// changed.
+    fn publish(&mut self, received: u64, idle: bool) {
         let Some((p, a)) = &mut self.player else {
             return;
         };
         let s = *a.last_snapshot();
         if self.sent_frames != Some(s.frames) {
             self.sent_frames = Some(s.frames);
+            self.steps = 0;
             self.outgoing.push_back(
                 FromWorklet::Snapshot {
                     snapshot: Box::new(s),
                     received,
+                    idle,
                 }
                 .encode(),
             );

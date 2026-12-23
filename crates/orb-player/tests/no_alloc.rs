@@ -7,7 +7,7 @@
 //! device controllers, the mixer's master and mutes, a data block, the panel's device and
 //! pattern messages (task-055, a whole pattern's box included), the mod change (task-056),
 //! the preview player's startup sound, its replacement, stop and end (task-074), Edit's Initialize
-//! commands and their Undo (task-306), songs loaded over
+//! commands and a recording pass with their Undo and Redo (tasks 306 and 386), songs loaded over
 //! a stopped song, over a playing one (pending) and switched to by Play, through the direct 44.1
 //! kHz path and the resampled one, with stereo, mono and six-channel devices. The callback's songs
 //! play the drum machines, the 303s and every effect (the corpus song `full_mix`).
@@ -271,25 +271,62 @@ fn the_callback_does_not_allocate() {
     for t in 0..9 {
         assert_eq!(&copy.events[t], seq.events(t));
     }
-    // Edit's Initialize commands and orb's Undo of them (task-306), playing in song mode: each
-    // snapshot pool is made here, unarmed; the callback copies the lists into it, hands back
-    // the snapshot it replaces, and the Undo swaps one back and hands back the lists it let go
-    // of, all through the garbage queue
-    let snapshot = || Box::new(orb_engine::seq::Pool::new());
+    // Edit's Initialize commands and a recording pass, with orb's Undo and Redo of them (tasks
+    // 306 and 386), playing in song mode: each step's pool is made here, unarmed; the callback
+    // copies the lists into it, and an undo or redo swaps it with the song's. Steps that are
+    // not kept or are forgotten come back through the garbage queue
+    use orb_engine::seq::steps::TrackStep;
     p.collect_garbage();
-    let before = a.current().frame.seq.events(1).to_vec();
-    send(&mut p, Command::InitLoop(snapshot()));
+    let list = |a: &Audio| a.current().frame.seq.events(1).to_vec();
+    let mut points = vec![list(&a)];
+    send(&mut p, Command::InitLoop(TrackStep::new(1)));
     events += render(&mut a, &mut buf, 3);
-    send(&mut p, Command::InitSong(snapshot()));
-    events += render(&mut a, &mut buf, 3);
-    assert_eq!(p.collect_garbage(), 1, "the snapshot InitSong replaced");
-    assert_ne!(a.current().frame.seq.events(1), &before[..]);
-    send(&mut p, Command::UndoInit);
-    events += render(&mut a, &mut buf, 3);
-    assert_eq!(p.collect_garbage(), 1, "the lists the Undo let go of");
-    send(&mut p, Command::UndoInit);
+    points.push(list(&a));
+    send(&mut p, Command::Record(true));
+    send(&mut p, Command::RecordPass(TrackStep::new(2)));
+    for v in 0..200u8 {
+        send(
+            &mut p,
+            Command::DeviceParam {
+                device: Device::Tb303_1,
+                ctrl: 3,
+                value: v % 128,
+            },
+        );
+        events += render(&mut a, &mut buf, 1);
+    }
+    send(&mut p, Command::Record(false));
     events += render(&mut a, &mut buf, 1);
-    assert_eq!(p.collect_garbage(), 0, "one level");
+    points.push(list(&a));
+    send(&mut p, Command::InitSong(TrackStep::new(3)));
+    events += render(&mut a, &mut buf, 3);
+    points.push(list(&a));
+    assert!(points.windows(2).all(|w| w[0] != w[1]));
+    let steps = p.snapshot().steps;
+    assert_eq!((steps.done, steps.kept), (3, 7));
+    for id in [3, 2, 1] {
+        send(&mut p, Command::TracksSwap(id));
+        events += render(&mut a, &mut buf, 3);
+        assert_eq!(list(&a), points[id as usize - 1], "undo {id}");
+    }
+    for id in [1, 2, 3] {
+        send(&mut p, Command::TracksSwap(id));
+        events += render(&mut a, &mut buf, 3);
+        assert_eq!(list(&a), points[id as usize], "redo {id}");
+    }
+    assert_eq!(p.collect_garbage(), 0, "the steps keep their pools");
+    // an empty pass, and forgotten steps
+    send(&mut p, Command::Record(true));
+    send(&mut p, Command::RecordPass(TrackStep::new(4)));
+    send(&mut p, Command::Record(false));
+    send(&mut p, Command::TracksForget(1));
+    send(&mut p, Command::TracksForget(2));
+    send(&mut p, Command::TracksForget(99));
+    events += render(&mut a, &mut buf, 1);
+    let steps = p.snapshot().steps;
+    assert_eq!((steps.done, steps.changed(4)), (4, Some(false)), "empty");
+    assert_eq!(p.collect_garbage(), 3);
+    assert_eq!(a.current().frame.seq.steps_held(), 1);
     // the Mods menu's change on the playing song (task-056), twice: the second lets go of a
     // kit only the song held (its table and the samples its voices played), which would be
     // freed if the callback dropped it

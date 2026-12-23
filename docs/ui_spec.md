@@ -409,8 +409,8 @@ Behavior [C]:
   `docs/song_load.md` section 4.10, which lists every device message of the panel).
 - **orb** (orb's own commands; the original's Edit menu and how it differs: section 28): Edit >
   Cut, Copy, Paste, Duplicate and Clear Pattern act on the focused pattern editor's pattern,
-  else on the selected pattern of the focused row (section 18, task-290), and Edit > Undo takes
-  back the last of them.
+  else on the selected pattern of the focused row (section 18, task-290), and Edit > Undo and
+  Redo go back and forth through all edits.
 
 ## 5. TB-303 (two)
 
@@ -950,7 +950,7 @@ The Mac menu variant has "Export Loop as AIFF File..." (106) and "... as Wave Fi
 the PC build uses 108. Closing a modified song asks "Save changes before close?" with Save,
 Cancel and Don't Save (observed). The other menu items (Options, MIDI, Windows, Help) are out of
 scope. Of Edit's pattern functions, orb has its own Cut, Copy, Paste and Duplicate Pattern and a
-one-level Undo (section 18); every item of the original's Edit menu, in both modes, and how orb
+Undo and Redo (section 18); every item of the original's Edit menu, in both modes, and how orb
 differs is section 28 (task-381); the two Initialize commands are below (task-306).
 
 **The Edit menu in song mode [C] (task-306).** The song window's menu update `sub_42BC83`
@@ -1349,13 +1349,14 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 | File | Save As... | the browser for a `.rbs`; the file becomes the song's file |
 | File | Info... (Ctrl+I, Cmd+I on macOS) | opens the Song Information window below, or brings it to the front when it is open (`App::show_info`); disabled without a song, and the key does nothing then (task-310). The key is taken before the panel keys, so the plain I of the pattern-select keys is not triggered by it, and it works while a text field of the window has the focus, as Ctrl/Cmd+O does. A plugin's Info... item stays enabled and has no shortcut text (section 20) |
 | File | Export Loop as Audio File... | the browser for `.wav`, `.flac` or `.ogg`; enabled in song mode only (the original disables it in pattern mode, section 12) |
-| Edit | Undo (Ctrl+Z, Cmd+Z on macOS) | puts back the pattern the last Cut, Paste or Duplicate Pattern wrote, or the tracks of the last Initialize Loop or Song (orb's addition, task-306), and after a Duplicate selects its source again unless a pattern was selected since; one level, no redo; the item names the command ("Undo Paste Pattern") and is disabled when there is nothing to undo (below) (a shortcut without Shift is not taken while Shift is held, natively too (task-324): Cmd+Shift+Z, which egui used to read as Undo, does nothing, as do Cmd+Shift+N, S, I, D, E, F, G and L) |
+| Edit | Undo (Ctrl+Z, Cmd+Z on macOS) | takes the last step of the history back (**The history**, below; orb's addition, tasks 306 and 386): a change of a pattern, an Initialize command or a recording; after a Duplicate it selects the source again unless a pattern was selected since; the item names the step ("Undo Paste Pattern") and is disabled when there is nothing to undo and while Record is on (a shortcut without Shift is not taken while Shift is held, natively too (task-324): Cmd+Shift+N, S, D, E, F, G and L do nothing) |
+| Edit | Redo (Ctrl+Shift+Z, Shift+Cmd+Z on macOS) | makes the last undone step again ("Redo Paste Pattern"); disabled when there is none, after any new step, and while Record is on |
 | Edit | Cut Pattern (Ctrl+X, Cmd+X) | Copy Pattern, then the pattern's steps are emptied; the length and the shuffle flag stay, as with Clear Pattern |
 | Edit | Copy Pattern (Ctrl+C, Cmd+C) | the target pattern (below: the focused pattern editor's, else the focused row's selected pattern; steps, length, shuffle flag) to the system clipboard as JSON (section 16); the song is not modified |
 | Edit | Paste Pattern (Ctrl+V, Cmd+V) | the system clipboard's pattern JSON (section 16) into the target pattern, into a row of its device only (a 303 pattern into either 303; with a pattern editor focused the device is the editor's), nothing written and a status message for any other text; the knobs stay; a paste that changes nothing sends nothing and leaves the song unmodified |
 | Edit | Duplicate Pattern (Ctrl+D, Cmd+D) | the target pattern into its row's next empty pattern (after it, on through D8, then from A1), which is then selected as a click on its button selects it (a focused pattern editor shows it too, in both modes); the clipboard is not touched |
-| Edit | Clear Pattern (no shortcut) | the target pattern's steps are emptied as the pattern editors' Clear empties them (`link::emptied_pattern`: every 303 step note 0, no flags, rest on; every 808 and 909 step byte 0), the length and the shuffle flag stay; one write with Undo ("Undo Clear Pattern"); the status line says "303-1: A1 cleared", also when the pattern was empty already (then nothing is written and the Undo stays; the user's review of task-290, round 1); the clipboard is not touched (task-290) |
-| Edit | Initialize Loop from Pattern Mode, Initialize Song from Pattern Mode (no shortcut) | after a separator under Clear Pattern, the original's two commands 306 and 307 with its names (task-306): enabled only with a song in song mode (`App::can_init`; disabled with the hover text "Needs song mode." in pattern mode), as the original enables them. Loop sends song msg 29 at once; Song first opens the question below and sends song msg 28 on Initialize (`orb_player::Command::InitLoop`, `InitSong`; `Engine::init_loop`, `Engine::init_song`; `docs/song_load.md` section 14). Then the song is marked modified and the status line says "Loop initialized from pattern mode" or "Song initialized from pattern mode". **orb's addition, not the original's** (the user's change of 2026-11-25): each is undone by the one-level Edit > Undo, "Undo Initialize Loop" or "Undo Initialize Song" (below). A plugin's Edit menu does not have them, nor the separator after them: the plugin has no song mode (the user's decision of 2026-11-25; section 20) |
+| Edit | Clear Pattern (no shortcut) | the target pattern's steps are emptied as the pattern editors' Clear empties them (`link::emptied_pattern`: every 303 step note 0, no flags, rest on; every 808 and 909 step byte 0), the length and the shuffle flag stay; one write with Undo ("Undo Clear Pattern"); the status line says "303-1: A1 cleared", also when the pattern was empty already (then nothing is written, which is no step of the history; the user's review of task-290, round 1); the clipboard is not touched (task-290) |
+| Edit | Initialize Loop from Pattern Mode, Initialize Song from Pattern Mode (no shortcut) | after a separator under Clear Pattern, the original's two commands 306 and 307 with its names (task-306): enabled only with a song in song mode (`App::can_init`; disabled with the hover text "Needs song mode." in pattern mode), as the original enables them. Loop sends song msg 29 at once; Song first opens the question below and sends song msg 28 on Initialize (`orb_player::Command::InitLoop`, `InitSong`; `Engine::init_loop`, `Engine::init_song`; `docs/song_load.md` section 14). Then the song is marked modified and the status line says "Loop initialized from pattern mode" or "Song initialized from pattern mode". **orb's addition, not the original's** (the user's change of 2026-11-25): each is one step of Edit > Undo, "Undo Initialize Loop" or "Undo Initialize Song" (below). A plugin's Edit menu does not have them, nor the separator after them: the plugin has no song mode (the user's decision of 2026-11-25; section 20) |
 | Edit | 303-1 Pattern Editor..., 303-2 Pattern Editor... (Ctrl+E, Cmd+E) | after a separator: opens the floating pattern editor of that 303 on its selected pattern, or brings it to the front and switches it to that pattern (section 23, tasks 274 and 290); disabled without a song; a plugin's Edit menu has every Edit item, with no shortcut texts (section 20) |
 | Edit | 808 Pattern Editor... (Ctrl+E, Cmd+E) | under the 303s': opens the floating 808 pattern editor on the TR-808's active pattern, or brings it to the front and switches it to that pattern (section 24, task-280); disabled without a song. Ctrl/Cmd+E opens the focused row's editor, so the menu writes its text on the item the key opens now: the 303-1's or the 303-2's with that 303 focused, the 808's with the 808 focused, the 909's with the 909 focused (tasks 280, 281 and 290) |
 | Edit | 909 Pattern Editor... (Ctrl+E, Cmd+E) | under the 808's: opens the floating 909 pattern editor on the TR-909's active pattern, or brings it to the front and switches it to that pattern (section 25, task-281); disabled without a song; the shortcut text is on it with the TR-909 focused |
@@ -1475,38 +1476,84 @@ is one more entry.
     not empty: the shipped "ReBirth 1.0 Default Song" holds one in each of its 64 303 slots, so
     there a Duplicate on a 303 row finds no empty pattern.
   - There are no dialogs: a paste onto a used pattern overwrites it, and Undo brings it back.
-    **Undo of the Initialize commands** (task-306; orb's, the original has none): the
-    command takes the Undo's one level, as a pattern command does, and a pattern command
-    after it takes it back. Before the command the engine copies every track list (the
-    recordings too) into a pool the UI made off the audio thread (`Engine::keep_undo`,
-    `orb_player::Command::InitLoop` / `InitSong` carry it; `Pool::new` reserves the whole
-    capacity, so the copy allocates nothing in the callback); the Undo (`Command::UndoInit`,
-    `Engine::undo_init`) swaps the lists back in one move, points each track at the current
-    tick and, in song mode, applies the tracks at the position as the command's own last step
-    does (`Sequencer::swap_pool`); the lists it lets go of are dropped on the UI thread
-    (`Garbage::Pool`). The song is then as before the command: its save is the earlier one byte
-    for byte, a playing song goes on. Nothing else changes, as the commands change nothing else
-    (the loop points, the device chunks, the patterns). The song stays modified, as after a
-    pattern Undo; the status line says "Initialize Loop undone". Its cost in the callback on a
-    song of 99000 events (release build, the developer's Mac, `seq::tests::init_cost`): the
-    snapshot copy 0.07 ms, the Undo 0.1 ms (the command itself 2.8 ms). An Undo puts back the
-    tracks as they were before the command, so events recorded after it are gone too.
-    Undo is forgotten by any other pattern edit of the panel (a step, the length, the shuffle
-    flag, the 303's Clear), an open and File > New. Each change of the 303 pattern editor
-    (section 23) is undone the same way: it takes the place of the last command's Undo.
+  - **The history** (task-386, `crates/orb-ui/src/history.rs`; orb's, the original has no undo).
+    The app has one history, for the open song. Each change is one step, in the order made:
+    - every change of a pattern: Cut, Paste, Duplicate and Clear Pattern, the pattern editors
+      (sections 23 to 25) with their randomizers' Apply, and the panel's own edits: "Edit
+      Pattern" (the 808's and 909's step buttons, the 303s' note and flag buttons), "Pattern
+      Length", "Pattern Shuffle" and "Clear Pattern" (the 303s' Clear);
+    - "Initialize Loop" and "Initialize Song";
+    - "Recording": everything recorded in song mode from Record on to Record off, however it
+      goes off (the button, Stop, Rewind, Bar down, the song end, the mode switch, MIDI), with
+      all the loop rounds in it.
+
+    Knobs, faders, switches, the tempo, the loop points and a selection of a pattern make no
+    step and clear nothing. One gesture is one step: a drag over the steps, the length arrow
+    held (one pointer press of the panel, `Link::gesture`), the hi-hat of the 909 with the other
+    one it clears. A change that leaves the data as it was makes no step: a drag back to where
+    it began, an Initialize that changes no event, a recording that recorded nothing. The steps
+    to redo then stay; any other new step drops them. The engine tells whether a track step
+    changed anything only later, so each step keeps the steps it dropped until it is known to be
+    real. One that turns out empty is taken out and gives them back, whatever undos and redos
+    came before the report (`History::remove`).
+
+    Undo and Redo are disabled, and their keys do nothing, while Record is on; an edit made
+    meanwhile is a step before the recording's, and an Initialize command parts the recording
+    into a step before it and one after it. Opening a song, File > New and a radio mode's switch
+    to its next song clear the history, Save does not.
+    An undo or redo marks the song modified, also when it brings back the song as saved. The
+    status line says "909: Paste Pattern undone" ("... redone"), with "in A2" when the row shows
+    another pattern, "Initialize Loop undone", "Recording undone".
+
+    **Limits**: 200 steps, 64 of them with track lists (the Initialize commands and the
+    recordings), undone steps included. The oldest go first, all up to the one that must go. A
+    pattern step holds two patterns, up to 194 bytes each; a step with track lists holds a node
+    pool of 100000 events of 8 bytes in the engine (`seq::Pool`, 800 kB), so 51.2 MB at most
+    (natively the system gives memory only for the part with events). Steps the engine has not
+    reported yet and what they dropped do not count there, but there are never more than 96
+    track steps in all (76.8 MB).
+  - **The steps in the engine** (`crates/orb-engine/src/seq/steps.rs`). A step with track lists
+    has an id and a pool, which the UI thread makes (`TrackStep::new`).
+    `Engine::track_step(step, write)` copies the track lists into the pool, runs the write and
+    keeps the step if a list differs.
+    `Command::RecordPass(step)`, sent behind `Command::Record(true)`, does the same for a
+    recording: `Sequencer::set_record`, which every way out of recording goes through, ends it
+    after its last merge. It does not count events that only repeat their controller's value.
+    The snapshot tells which of the last 128 steps changed the tracks (`Snapshot::steps`); the
+    history drops those that did not. A step not reported yet can be undone: the engine takes the
+    commands in order, and the swap of a step it did not keep does nothing. So Undo works while
+    the engine does not run, on the web before the first gesture or with a stalled stream.
+    Natively without an output device, `Controller::poll` applies the commands with no sound
+    (`Audio::idle`), and so does the worklet's message handler on the web while the context
+    does not run (`worklet::Host::idle`, `docs/web.md` section 3): an edit of the tracks is
+    shown and saved there too. With an open native stream that has stalled it is in the song
+    that Save writes only once the engine runs again. `Audio::idle` counts one call in
+    `Snapshot::frames`, which only orders the snapshots and is no clock.
+    `Command::TracksSwap(id)`, undo and redo alike, exchanges the song's lists with the step's
+    and, in song mode, applies the controllers whose value at the position differs between the
+    two; so a knob moved by hand and not recorded stays. `Command::TracksForget(id)` lets go of
+    a step. The pools go back through the garbage queue (`Garbage::Pool`), so nothing is
+    allocated or freed in the native callback (`crates/orb-player/tests/no_alloc.rs`). On the web
+    the worklet decodes the commands on the rendering thread, between two quanta: the step's
+    pool is made there and dropped there, as a Load's engine is. At every point
+    of any order of undos and redos the save is byte for byte the one of that point
+    (`crates/orb-ui/tests/history.rs`). On a song of 99000 events (release build, the
+    developer's Mac, `seq::tests::init_cost`) the copy takes 0.07 ms, the comparison at most
+    0.01 ms and an undo 0.1 ms.
+    A new kind of write to the tracks goes through `Link::track_step(name, command)`, with a
+    command whose engine side is `Engine::track_step`.
   - A Duplicate's selection is a click on the pattern button: the bank follows, in pattern mode
     the row changes at the next bar line, in song mode with record on the change is recorded.
     The pattern goes to the engine first, so it never plays the new pattern before it holds it.
-  - Undo of a Duplicate does the reverse: the source's selection goes first (a click's, so in
-    song mode with record on it is recorded too, after the Duplicate's; the recording keeps
-    both), and the copy's former bytes reach the engine only once it no longer plays the copy
+  - Undo of a Duplicate does the reverse: the source's selection goes first, and the copy's former bytes reach the engine only once it no longer plays the copy
     (from the first snapshot that ran the selection and is stopped or plays another pattern of
     the row, `Link::set_pattern_unplayed`): a playing row plays the whole copy up to the bar
     line, never an emptied one. The panel and Save have the undone pattern at once. Any Undo
     of a pattern the row no longer selects waits the same way; a selection or a step edit of
-    that pattern sends it at once, before the event.
-  - A pattern selected after a Duplicate (a click, in any row) makes its Undo leave the
-    selection alone: it puts back only the copy's bytes.
+    that pattern sends it at once, before the event. Several patterns can wait, when more than
+    one step is undone within a bar. Redo writes the copy again, then selects it.
+  - A pattern selected after a Duplicate (a click, in any row) makes its Undo and Redo
+    leave the selection alone: they write only the copy's bytes.
   - The status line reports each command with the row and the pattern names: "909: A1
     duplicated to A2", "909: pasted into A2", "909: no empty pattern left", "The
     clipboard holds a 303 pattern", "The clipboard holds no pattern", "The clipboard's pattern
@@ -1539,7 +1586,7 @@ is one more entry.
   keeps them): the help lists keys only. It has no mouse-only row (no click, drag, modifier-click
   or DragValue line), no note of the menu shortcuts' command key, of both keyboard modes or of
   egui and the numpad, no "Numpad *" row, and no row for a menu shortcut's second place (the
-  Edit menu shows Cmd/Ctrl+E and Cmd/Ctrl+Z; the group "Menu shortcuts" lists Undo only).
+  Edit menu shows Cmd/Ctrl+E and Cmd/Ctrl+Z; the group "Menu shortcuts" lists Undo and Redo).
   The groups "808 Pattern Editor" and "909 Pattern Editor" (tasks 280 and 281, sections 24 and
   25) and "The panel's 909 step buttons" (task-281) are removed from the help; the editors'
   inputs stay listed in `drum_editor::Input` and run by `tests/drum_editor.rs`
@@ -2132,12 +2179,15 @@ The VST3 plugin (`docs/plugin.md` section 10) shows this panel, drawn by the sam
   user's decision of 2026-11-16). The Sync LED
   lights while the plugin follows the host position, the MIDI LED on the host's MIDI.
 - **The menus**: File has New, Open and Info only; nothing asks to save. The Edit menu is the
-  standalone's (section 18): Undo, Cut, Copy, Paste, Duplicate and Clear Pattern, and the
+  standalone's (section 18): Undo, Redo, Cut, Copy, Paste, Duplicate and Clear Pattern, and the
   303-1 Pattern Editor... and 303-2 Pattern Editor... (section 23), 808 Pattern Editor...
   (section 24) and 909 Pattern Editor... (section 25), in the same order, with the same names
   and the same behavior (the target pattern of section 18 too), but no
-  shortcut texts (the user's review of task-274, rounds 2 and 3). **The one exception**: the standalone's Initialize Loop and Initialize Song from Pattern Mode, and the separator after them, are not in it, since the plugin has no song mode (the user's decision of 2026-11-25, task-306; `crates/orb-plugin/tests/editor.rs` `the_edit_menu_has_the_standalones_items_without_shortcuts`). Undo is the one-level Undo,
-  named after the change ("Undo Edit Pattern"). Copy and Cut put the pattern on the system
+  shortcut texts (the user's review of task-274, rounds 2 and 3). **The one exception**: the standalone's Initialize Loop and Initialize Song from Pattern Mode, and the separator after them, are not in it, since the plugin has no song mode (the user's decision of 2026-11-25, task-306; `crates/orb-plugin/tests/editor.rs` `the_edit_menu_has_the_standalones_items_without_shortcuts`). Undo and Redo are
+  named after the change ("Undo Edit Pattern"). The history (section 18) is the instance's and
+  has pattern steps only. It is not in the saved state. It goes on when the editor window is
+  closed and opened again (`OrbParams::keep_history`), and is cleared by File > New, File > Open
+  and a state the host restores. Copy and Cut put the pattern on the system
   clipboard as JSON (egui-baseview 0.9 writes egui's `CopyText` to it; section 16, task-287),
   so another instance or the standalone app pastes it. **One difference**: the plugin's window
   does not answer egui's `RequestPaste` (egui-baseview reads the clipboard only on a paste key
@@ -2602,14 +2652,13 @@ of the 303's Clear (msg 41 sub 44 `{p, bytes}`, `docs/song_load.md` 4.10, which 
 copies whole, `crates/orb-engine/src/frame/edit.rs` `pattern`; the link's pattern mirror; the
 panel's step views, so the panel's 303 LEDs and Steps display update). So an edit is heard the
 next time the step plays, marks the song modified and is saved. The panel's pending events are
-noted and sent first, so a panel edit made before forgets the Undo before the editor's change
-sets its own. The write sets the one-level Undo (section 18) with the pattern's former bytes,
-named after the change: "Edit Pattern" (notes, pauses and flags), "Shift Pattern", "Transpose
+noted and sent first, so a panel edit made before is a step of its own before the editor's. The
+write is a step of the history (section 18), named after the change: "Edit Pattern" (notes, pauses and flags), "Shift Pattern", "Transpose
 Pattern", "Clear Pattern", "Paste Pattern", "Pattern Length", "Pattern Shuffle", "Randomize
 Pattern" and "Alter Pattern" (the randomizer's Apply, section 23.1). A drag is one
-change: its later writes keep the Undo of its first (a drag of the Length value too). A change
-that leaves the bytes as they were writes nothing and keeps the Undo. The plugin's Edit menu
-has the same Undo item, with no shortcut (its editor takes no keys; section 20).
+step: its later writes join the step of its first (a drag of the Length value too). A change
+that leaves the bytes as they were writes nothing and makes no step. The plugin's Edit menu
+has the same Undo and Redo items, with no shortcut (its editor takes no keys; section 20).
 
 **Pattern selection.**
 - **Both modes, one rule** (the user's change of 2026-11-26, task-314; before, song mode was
@@ -3476,6 +3525,6 @@ no Initialize items and no shortcut texts, and its Paste reads the system clipbo
 | Alter Pattern (Ctrl+Y) / Drum | pattern, 808, 909 | as 28.3 | the drum editors' randomizer panel (24.1, 25.1); no menu item (decided) | different | 19 |
 | Vintage ReBirth Synth Sound | both | Edit menu | Options menu | different (decided: task-047) | 20 |
 | Preferences... | both | the Preferences dialog | no dialog: Options > Play Mod Startup Sound, Audio Output..., MIDI Input... | different | 21 |
-| Undo (Ctrl/Cmd+Z) | both | none (no undo in the exe) | one level (section 18) | orb-only | 22 |
+| Undo (Ctrl/Cmd+Z) | both | none (no undo in the exe) | many levels, with Redo (Shift+Ctrl/Cmd+Z; section 18) | orb-only | 22 |
 | Duplicate Pattern (Ctrl/Cmd+D) | both | none | section 18 | orb-only | 22 |
 | 303-1, 303-2, 808, 909 Pattern Editor... (Ctrl/Cmd+E) | both | none | sections 23..25 | orb-only | 22 |

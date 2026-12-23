@@ -1,7 +1,7 @@
 //! The 303 pattern editor (task-274, docs/ui_spec.md section 23), headless: the Edit menu item
 //! and Ctrl/Cmd+E open it, the grids edit the pattern by clicks and drags, Shift, Transpose,
-//! Clear, Copy and Paste, every change is one Undo and goes through the panel's pattern path
-//! (heard, saved, shown), and the selection rules of pattern and song mode.
+//! Clear, Copy and Paste, every change is one step of Undo and goes through the panel's pattern
+//! path (heard, saved, shown), and the selection rules of pattern and song mode.
 
 use std::sync::{Arc, OnceLock};
 
@@ -581,14 +581,19 @@ fn a_shuffle_and_a_length_change_are_undone() {
 }
 
 #[test]
-fn a_panel_step_edit_forgets_the_editors_undo() {
+fn a_panel_step_edit_is_a_step_after_the_editors() {
     let mut h = Harness::new();
     h.open_editor();
     let p = h.note_cell(0, 3);
     h.click(p);
-    assert!(h.app.undo_name().is_some());
+    assert_eq!(h.app.undo_name(), Some("Edit Pattern"));
+    let edited = h.bytes();
     h.app.panel.press("tb303_1.accent", 0.0);
     h.frame(vec![]);
+    assert_ne!(h.bytes(), edited);
+    h.undo();
+    assert_eq!(h.bytes(), edited, "the panel's edit only");
+    h.undo();
     assert_eq!(h.app.undo_name(), None);
 }
 

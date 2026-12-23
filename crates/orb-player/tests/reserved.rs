@@ -12,6 +12,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use common::tables;
+use orb_engine::seq::steps::{STEP_POOLS, TrackStep};
 use orb_engine::seq::{Event, MERGE_CHUNK, POOL_NODES, Sequencer};
 use orb_player::{Player, Tracks};
 
@@ -63,10 +64,12 @@ fn a_song_reserves_one_pool() {
     let (player, p) = held(|| Player::new(tables.clone(), None));
     println!("one pool {pool} B; Sequencer {seq} B; Tracks {copy} B; Player::new {player} B");
     drop((s, t, p));
-    // and the merge's buffer (task-084)
+    // and the merge's buffer (task-084) and the lists of Undo's steps, without a pool
+    // (task-386)
+    let steps = 2 * STEP_POOLS * size_of::<TrackStep>();
     assert_eq!(
         seq,
-        pool + MERGE_CHUNK * size_of::<Event>(),
+        pool + MERGE_CHUNK * size_of::<Event>() + steps,
         "a sequencer holds one pool"
     );
     assert_eq!(copy, pool, "a tracks copy holds one pool");

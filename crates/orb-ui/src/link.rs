@@ -38,11 +38,13 @@ use std::sync::Arc;
 use orb_engine::frame::{Engine, LoadRefused, MixerParams};
 use orb_engine::samples::{STARTUP_ID, SampleSet};
 use orb_engine::seq::Event as TrackEvent;
+use orb_engine::seq::steps::TrackStep;
 use orb_engine::song::{Device, Song};
 use orb_engine::tables::Tables;
 use orb_engine::tr909;
 use orb_player::{Audio, CALL_FRAMES, Command, LiveBlock, Player, Preview, Snapshot, Tracks};
 
+use crate::history::{History, PatternStep};
 use crate::model::{Event, Panel, Step303};
 
 /// What the link drives: the UI half of a player. The standalone app's is its own
@@ -503,9 +505,9 @@ pub struct Link {
     saved: Option<SavedBlocks>,
     /// The number of lit gain-reduction LEDs [`Link::moving`] saw last.
     shown_gr: Option<usize>,
-    /// A pattern written into the mirror whose message waits until the engine no longer plays
-    /// it ([`Link::set_pattern_unplayed`]).
-    deferred: Option<Deferred>,
+    /// The patterns written into the mirror whose messages wait until the engine no longer
+    /// plays them ([`Link::set_pattern_unplayed`]), one entry per pattern.
+    deferred: Vec<Deferred>,
     /// The waiting song sent ([`Link::queue_next`]): the player starts it by itself at the
     /// loop end (task-354).
     next: Option<NextSong>,
@@ -524,6 +526,14 @@ pub struct Link {
     /// a later `next_started` of such an id is refused as well ([`Link::refresh_tracks`]). Ids are
     /// never reused, so a stale value matches no other song.
     dropped: Vec<u32>,
+    /// What Edit > Undo and Redo do, for the open song.
+    pub history: History,
+    /// The pointer press the panel's events of this frame come from (the window counts them):
+    /// its edits of one pattern are one step of the history. `None`: no press, each edit is a
+    /// step.
+    pub gesture: Option<u64>,
+    /// The press of the last panel edit in the history.
+    last_gesture: Option<u64>,
 }
 
 /// A waiting song the player was sent ([`Command::Next`]): what [`Link::next_started`] needs
@@ -629,12 +639,15 @@ impl Link {
             loaded_at: None,
             saved: None,
             shown_gr: None,
-            deferred: None,
+            deferred: Vec::new(),
             next: None,
             refused: None,
             dropped: Vec::new(),
             pattern_rev: next_rev(),
             seen_generation: None,
+            history: History::default(),
+            gesture: None,
+            last_gesture: None,
         }
     }
 
@@ -643,7 +656,9 @@ impl Link {
     /// takes `patterns` (the four pattern arrays) and the engine's values of `snapshot`, a
     /// snapshot of that song; the drum samples are `samples`. The panel's pending events are
     /// sent first. The engine's values are then taken again from the port's snapshots only
-    /// after [`Port::follow_frames`], when they show the song.
+    /// after [`Port::follow_frames`], when they show the song. The history is cleared, whatever
+    /// the patterns are: it is another song. A change of the mod alone does not come here (the
+    /// plugin's revision stays, [`crate::embed::Embed::revision`]), so it keeps the history.
     pub fn reset_view(
         &mut self,
         patterns: [Vec<u8>; 4],
@@ -653,10 +668,11 @@ impl Link {
     ) {
         self.forward(panel);
         self.kit = samples;
+        self.clear_history();
         self.patterns = patterns;
         self.pattern_rev = next_rev();
         self.shown = [None; 4];
-        self.deferred = None;
+        self.deferred.clear();
         self.saved = None;
         self.recorded_at = None;
         *panel = Panel::new();
@@ -717,7 +733,7 @@ impl Link {
             || frames <= mark
             || self.player.unapplied() > 0
             || !self.backlog.is_empty()
-            || self.deferred.is_some()
+            || !self.deferred.is_empty()
             || panel.meters.values().any(|&m| m > 0)
             || gr_moved
     }
@@ -758,12 +774,7 @@ impl Link {
             return false;
         }
         // this message carries the pattern whole: a deferred one of it has nothing to add
-        if self
-            .deferred
-            .is_some_and(|d| (d.row, d.pattern) == (row, p))
-        {
-            self.deferred = None;
-        }
+        self.deferred.retain(|d| (d.row, d.pattern) != (row, p));
         self.push_pattern(row, p);
         self.flush_marked();
         true
@@ -774,8 +785,8 @@ impl Link {
     /// and the panel take `bytes` at once, the engine only from the first snapshot that ran the
     /// commands sent so far and is stopped or plays another pattern of the row
     /// ([`Link::follow`]), so it never plays a half-switched pattern. A selection of the pattern
-    /// or an edit of it sends it at once, before the event. One pattern waits at a time: an
-    /// earlier one is sent first.
+    /// or an edit of it sends it at once, before the event. Several patterns can wait (more than
+    /// one undo in a bar), each for itself.
     pub fn set_pattern_unplayed(
         &mut self,
         row: usize,
@@ -783,12 +794,11 @@ impl Link {
         bytes: &[u8],
         panel: &mut Panel,
     ) -> bool {
-        self.send_deferred();
         if !self.write_mirror(row, p, bytes, panel) {
-            self.flush_marked();
             return false;
         }
-        self.deferred = Some(Deferred {
+        self.deferred.retain(|d| (d.row, d.pattern) != (row, p));
+        self.deferred.push(Deferred {
             row,
             pattern: p,
             after: self.mark,
@@ -804,10 +814,7 @@ impl Link {
     /// engine never takes an older copy after this one.
     pub fn send_unsaved_pattern(&mut self, row: usize, p: u8, bytes: &[u8]) -> bool {
         self.flush();
-        if !self.backlog.is_empty()
-            || self
-                .deferred
-                .is_some_and(|d| (d.row, d.pattern) == (row, p))
+        if !self.backlog.is_empty() || self.deferred.iter().any(|d| (d.row, d.pattern) == (row, p))
         {
             return false;
         }
@@ -861,17 +868,89 @@ impl Link {
         });
     }
 
-    /// Queues the message of the pattern [`Link::set_pattern_unplayed`] holds back, if any
-    /// (not flushed).
-    fn send_deferred(&mut self) {
-        if let Some(d) = self.deferred.take() {
+    /// Queues the messages of the patterns [`Link::set_pattern_unplayed`] holds back for which
+    /// `due` holds (not flushed); whether there was one.
+    fn send_deferred(&mut self, due: impl Fn(&Deferred) -> bool) -> bool {
+        let (now, later) = self.deferred.drain(..).partition(|d| due(d));
+        self.deferred = later;
+        let now: Vec<Deferred> = now;
+        for d in &now {
             self.push_pattern(d.row, d.pattern);
         }
+        !now.is_empty()
+    }
+
+    // ---- the history --------------------------------------------------------------------
+
+    /// Sends a write to the song's tracks as one step of the history, `what`: `command` makes
+    /// the player's command of the step (its engine side is
+    /// [`orb_engine::frame::Engine::track_step`]). The Initialize commands go this way, and any
+    /// other write of the UI's to the track events must. A recording going on is a step before
+    /// it, and goes on as another step after it.
+    pub fn track_step(&mut self, what: &'static str, command: impl FnOnce(TrackStep) -> Command) {
+        let recording = self.history.end_pass();
+        let id = self.history.tracks(what);
+        self.backlog.push_back(command(TrackStep::new(id)));
+        if recording {
+            self.start_pass();
+        }
+        self.flush_marked();
+    }
+
+    /// Queues the start of a recording pass, behind the command that turns record on.
+    fn start_pass(&mut self) {
+        let id = self.history.start_pass();
+        self.backlog
+            .push_back(Command::RecordPass(TrackStep::new(id)));
+    }
+
+    /// Queues `c`. Record on and off begin and end a step of the history, whoever sends them.
+    fn queue(&mut self, c: Command) {
+        let record = match c {
+            Command::Record(on) if self.player.records() => Some(on),
+            _ => None,
+        };
+        if record.is_some() {
+            self.history.end_pass();
+        }
+        self.backlog.push_back(c);
+        if record == Some(true) {
+            self.start_pass();
+        }
+    }
+
+    /// Another song is open: the engine that held the track steps is gone too.
+    fn clear_history(&mut self) {
+        self.history.clear();
+        if self.player.records() {
+            self.history.take_forget();
+        }
+    }
+
+    /// The pattern that the panel's event `e` edits, and the edit's name in the Edit menu.
+    fn edited(&self, e: &Event) -> Option<(usize, u8, &'static str)> {
+        const EDIT: &str = "Edit Pattern";
+        Some(match e {
+            Event::Step808 { .. } => (2, self.row_pattern[2], EDIT),
+            Event::Step909 { .. } => (3, self.row_pattern[3], EDIT),
+            Event::Step303 { synth, pattern, .. } => (*synth, *pattern, EDIT),
+            Event::Clear303 { synth, pattern } => (*synth, *pattern, "Clear Pattern"),
+            Event::Set { id, .. } => {
+                let (r, field) = pattern_field(id)?;
+                let what = if field == 0 {
+                    "Pattern Shuffle"
+                } else {
+                    "Pattern Length"
+                };
+                (r, self.row_pattern[r], what)
+            }
+            _ => return None,
+        })
     }
 
     /// Whether a pattern's message waits for the engine to leave it (for tests).
     pub fn has_deferred_pattern(&self) -> bool {
-        self.deferred.is_some()
+        !self.deferred.is_empty()
     }
 
     // ---- loading ------------------------------------------------------------------------
@@ -890,6 +969,7 @@ impl Link {
     ) -> Result<(), LoadRefused> {
         let engine = self.player.build(song, samples.clone())?;
         self.queue_song(engine, samples, panel);
+        self.clear_history();
         self.show_song(song, panel);
         Ok(())
     }
@@ -922,7 +1002,7 @@ impl Link {
             panel.rows[r].bank = sel / 8;
         }
         self.shown = [None; 4];
-        self.deferred = None;
+        self.deferred.clear();
         self.pattern_rev = next_rev();
         for (id, &(d, c)) in &self.controls {
             panel.adopt(id, payloads[d as usize][c as usize] as i32);
@@ -1010,7 +1090,8 @@ impl Link {
         // command.)
         panel.events.clear();
         self.backlog.clear();
-        self.deferred = None;
+        self.deferred.clear();
+        self.clear_history();
         self.kit = n.kit;
         self.loaded = n.loaded;
         self.loaded_at = None;
@@ -1045,10 +1126,12 @@ impl Link {
     }
 
     /// Queues `engine` ([`Link::rebuild_song`]) as [`Link::load`] queues a song, but the panel
-    /// stays: it shows that song already.
+    /// stays: it shows that song already. The new engine has no track steps of the history
+    /// ([`History::tracks_lost`]).
     pub fn reload(&mut self, engine: Box<Engine>, panel: &mut Panel) {
         let samples = self.kit.clone();
         self.queue_song(engine, samples, panel);
+        self.history.tracks_lost();
         self.flush_marked();
     }
 
@@ -1071,10 +1154,11 @@ impl Link {
         });
         // the old song's pending panel events are forwarded first, into the old mirror
         self.queue_song(engine, samples, panel);
+        self.clear_history();
         self.patterns = patterns;
         self.row_pattern = [0; 4];
         self.shown = [None; 4];
-        self.deferred = None;
+        self.deferred.clear();
         *panel = Panel::new();
         self.fill_views(panel);
         self.flush_marked();
@@ -1393,6 +1477,11 @@ impl Link {
     }
 
     fn flush(&mut self) {
+        let forget = self.history.take_forget();
+        if self.player.records() {
+            self.backlog
+                .extend(forget.into_iter().map(Command::TracksForget));
+        }
         while let Some(c) = self.backlog.pop_front() {
             if let Err(c) = self.player.send(c) {
                 self.backlog.push_front(c);
@@ -1401,32 +1490,54 @@ impl Link {
         }
     }
 
-    /// Sends the panel's pending events to the player.
+    /// Sends the panel's pending events to the player. Their pattern edits are steps of the
+    /// history.
     pub fn forward(&mut self, panel: &mut Panel) {
+        self.forward_events(panel, false);
+    }
+
+    /// [`Link::forward`] of a pattern selection that a command made (a Duplicate, an undo):
+    /// not one of the user's ([`History::selected`]).
+    pub fn forward_own(&mut self, panel: &mut Panel) {
+        self.forward_events(panel, true);
+    }
+
+    fn forward_events(&mut self, panel: &mut Panel, own: bool) {
         self.grab(panel);
         let events = std::mem::take(&mut panel.events);
         if events.is_empty() && self.backlog.is_empty() {
             return;
         }
-        for e in &events {
+        for (i, e) in events.iter().enumerate() {
+            let edited = self.edited(e);
             // a pattern held back goes before a selection or an edit of it
-            if let Some(d) = self.deferred {
-                let (r, p) = (d.row, d.pattern);
-                let touches = match *e {
-                    Event::Pattern { row, pattern } => (row, pattern) == (r, p),
-                    Event::Step303 { synth, pattern, .. } | Event::Clear303 { synth, pattern } => {
-                        (synth, pattern) == (r, p)
-                    }
-                    Event::Step808 { .. } => r == 2 && self.row_pattern[2] == p,
-                    Event::Step909 { .. } => r == 3 && self.row_pattern[3] == p,
-                    _ => false,
-                };
-                if touches {
-                    self.send_deferred();
-                }
+            let touched = match *e {
+                Event::Pattern { row, pattern } => Some((row, pattern)),
+                _ => edited.map(|(r, p, _)| (r, p)),
+            };
+            if let Some(t) = touched {
+                self.send_deferred(|d| (d.row, d.pattern) == t);
             }
+            if matches!(e, Event::Pattern { .. }) && !own {
+                self.history.selected();
+            }
+            let before = edited.map(|(r, p, _)| self.pattern(r, p).to_vec());
             for m in self.messages(e) {
                 self.push(m);
+            }
+            if let (Some((row, pattern, what)), Some(before)) = (edited, before) {
+                let step = PatternStep {
+                    row,
+                    pattern,
+                    before,
+                    after: self.pattern(row, pattern).to_vec(),
+                    select: None,
+                };
+                // one press is one step, and so is a hi-hat with the other one it clears
+                let same_press = self.gesture.is_some() && self.gesture == self.last_gesture;
+                self.last_gesture = self.gesture;
+                let extend = same_press || i > 0 && clears_other_hat(&events[i - 1], e);
+                self.history.pattern(what, step, extend);
             }
         }
         self.flush_marked();
@@ -1444,7 +1555,7 @@ impl Link {
     /// Queues the player's command for `m` behind the backlog and logs `m`.
     fn push(&mut self, m: Msg) {
         if let Some(c) = Self::command(&m) {
-            self.backlog.push_back(c);
+            self.queue(c);
         }
         if let Some(log) = &mut self.log {
             log.push(m);
@@ -1456,7 +1567,20 @@ impl Link {
     /// values only from a snapshot that can show them, and then shows them as it shows a mouse
     /// change ([`Link::follow`]).
     pub fn send(&mut self, commands: impl IntoIterator<Item = Command>) {
-        self.backlog.extend(commands);
+        for c in commands {
+            // a pattern selected by a MIDI note or program
+            if let Command::DeviceParam {
+                device, ctrl: 1, ..
+            }
+            | Command::Param {
+                device, ctrl: 1, ..
+            } = c
+                && ROW_DEVICES.contains(&device)
+            {
+                self.history.selected();
+            }
+            self.queue(c);
+        }
         self.flush_marked();
     }
 
@@ -1513,13 +1637,17 @@ impl Link {
         let s = *self.player.snapshot();
         // a pattern held back goes once the engine ran the commands sent before it and does not
         // play it
-        if let Some(d) = self.deferred
-            && s.frames > d.after
-            && self.player.unapplied() == 0
-            && (!s.playing || s.patterns[d.row] != Some(d.pattern))
+        if self.player.unapplied() == 0
+            && self.send_deferred(|d| {
+                s.frames > d.after && (!s.playing || s.patterns[d.row] != Some(d.pattern))
+            })
         {
-            self.send_deferred();
             self.flush_marked();
+        }
+        if self.player.records() {
+            self.history.settle(&s.steps);
+            // the steps it let go of
+            self.flush();
         }
         self.refresh_tracks();
         // the meters and the running lights follow every call; the meters keep the engine's
@@ -1640,6 +1768,18 @@ impl Link {
         }
         self.follow(panel);
     }
+}
+
+/// Whether `e` is the clearing of the other hi-hat of the 909 that the step before it, `prev`,
+/// makes ([`Panel::set_step909`]).
+fn clears_other_hat(prev: &Event, e: &Event) -> bool {
+    matches!(
+        (prev, e),
+        (
+            Event::Step909 { instrument: a, step: s, value: 1.. },
+            Event::Step909 { instrument: b, step: t, value: 0 },
+        ) if s == t && matches!((a, b), (8, 9) | (9, 8))
+    )
 }
 
 /// The pattern section's Shuffle and Steps, by control id: the row and the field of the pattern

@@ -27,6 +27,7 @@ use std::sync::Arc;
 use crate::process::{EchoLines, ProcessState};
 use crate::samples::{Retired, SampleSet};
 use crate::seq::Sequencer;
+use crate::seq::steps::TrackStep;
 use crate::song;
 use crate::tables::Tables;
 
@@ -1615,9 +1616,6 @@ pub struct Engine {
     /// of the partial block whose leftover frames the next [`Engine::render_taps`] outputs
     /// first.
     taps: Box<[Taps; 2]>,
-    /// Not in the original (task-306): the track lists before the last Initialize command,
-    /// for orb's Undo ([`Engine::keep_undo`], [`Engine::undo_init`]).
-    undo: Option<Box<crate::seq::Pool>>,
     /// Not in the original (task-171): an id the engine's builder may give it, 0 by default.
     /// The engine never reads it; the web player names the engines it built with it
     /// (orb-player's `remote::Player`), so it can tell them from any other engine.
@@ -1679,7 +1677,6 @@ impl Engine {
             fault: None,
             refused: None,
             taps: Box::new([[[0.0; BLOCK]; TAP_WIDTH]; 2]),
-            undo: None,
             build_id: 0,
         }
     }
@@ -2123,29 +2120,20 @@ impl Engine {
         f.seq.refresh(&mut f.devices);
     }
 
-    /// Not in the original (task-306): before an Initialize command, the track lists as they
-    /// are (every list, the recordings too) are copied into `snapshot`, a pool the caller made
-    /// off the audio thread ([`crate::seq::Pool::new`] reserves its whole capacity, so the copy
-    /// allocates nothing), and kept for [`Engine::undo_init`]. Returns the snapshot it
-    /// replaces, for the caller to drop off the audio thread.
-    pub fn keep_undo(
-        &mut self,
-        mut snapshot: Box<crate::seq::Pool>,
-    ) -> Option<Box<crate::seq::Pool>> {
-        snapshot.copy_from(&self.frame.seq.pool);
-        self.undo.replace(snapshot)
+    /// Not in the original (task-386): `write`, a change of the track events, as step `s` of
+    /// orb's Undo ([`crate::seq::steps`]): the Initialize commands, and any other write of the
+    /// UI's to the tracks. Allocates nothing itself.
+    pub fn track_step(&mut self, s: TrackStep, mut write: impl FnMut(&mut Engine)) {
+        self.frame.seq.begin_step(s);
+        write(self);
+        self.frame.seq.end_step();
     }
 
-    /// Not in the original (task-306): orb's Undo of the last Initialize command. The kept
-    /// lists come back in one swap ([`crate::seq::Sequencer::swap_pool`]), and in song mode the
-    /// tracks are applied at the current tick, as the command's last step does. Returns the
-    /// lists the swap let go of (the song as it was before the Undo), for the caller to drop
-    /// off the audio thread; `None` when nothing was kept.
-    pub fn undo_init(&mut self) -> Option<Box<crate::seq::Pool>> {
-        let mut pool = self.undo.take()?;
+    /// Not in the original (task-386): orb's Undo or Redo of step `id`
+    /// ([`crate::seq::Sequencer::swap_step`]).
+    pub fn swap_step(&mut self, id: u32) -> bool {
         let f = &mut self.frame;
-        f.seq.swap_pool(&mut pool, &mut f.devices);
-        Some(pool)
+        f.seq.swap_step(id, &mut f.devices)
     }
 
     /// Globals byte 2: record is on.

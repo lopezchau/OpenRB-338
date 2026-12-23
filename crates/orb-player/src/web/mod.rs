@@ -135,9 +135,6 @@ struct Shared {
     notify: Option<Box<dyn Fn()>>,
 }
 
-/// The first byte of a wire `FromWorklet::Error` (`crate::wire`; `processor.js` writes it too).
-const ERROR_TAG: u8 = 4;
-
 /// The events [`WebOutput::recovery_state`] keeps.
 const EVENTS: usize = 12;
 
@@ -258,7 +255,7 @@ impl Inner {
                 let Some(b) = m.get_mut(&id) else { return };
                 if let Some(buf) = data.dyn_ref::<ArrayBuffer>() {
                     let m = Uint8Array::new(buf).to_vec();
-                    rendered = m.first() != Some(&ERROR_TAG);
+                    rendered = crate::wire::rendered(&m);
                     b.inbox.push_back(m);
                 } else if let Ok(s) = Reflect::get(&data, &"stats".into())
                     && !s.is_undefined()
@@ -266,9 +263,9 @@ impl Inner {
                     b.stats = Some(s);
                 }
             });
-            // the worklet is alive: every engine call posts a snapshot. Its statistics and its
-            // Error do not count: a trapped or failed worklet still posts them, and renders
-            // nothing (the review of task-329)
+            // the worklet is alive: every engine call posts a snapshot. Nothing else counts: a
+            // trapped or failed worklet still posts its statistics and its Error (the review of
+            // task-329), and one that does not render answers commands (`Host::idle`)
             if rendered
                 && let Ok(mut sh) = sh.try_borrow_mut()
                 && sh.id == id

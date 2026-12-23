@@ -513,8 +513,11 @@ fn shift_clear_copy_paste_length_shuffle_and_their_undo() {
         .clipboard
         .copied(&orb_ui::pattern_json::to_json(0, &p303).unwrap());
     h.frame(vec![]);
+    let name = h.app.undo_name();
+    assert_eq!(name, Some("Paste Pattern"), "the step before the Clear");
     h.press("Paste");
-    assert_eq!(h.app.undo_name(), None, "nothing pasted");
+    assert_eq!(h.app.undo_name(), name, "nothing pasted");
+    assert_eq!(h.app.redo_name(), Some("Clear Pattern"), "and Redo stays");
     assert_eq!(h.bytes(), base);
     assert_eq!(
         h.app.status.as_deref(),

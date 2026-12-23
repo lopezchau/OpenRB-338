@@ -1400,8 +1400,8 @@ note-on's target `+0xCB0` (0x10023EBF). The phases of both runs above are equal.
 `Sequencer::clear_tracks`, `clear_range` and `refresh`, `Track::remove_range` and `insert_state`
 (`crates/orb-engine/src/seq.rs`), each device's `SongDevice::insert_pattern` (slot 8 at a tick;
 the song ctor's `init_track` is slot 7 `quantise` and slot 8 at tick 0);
-`orb_player::Command::InitSong` and `InitLoop`. orb adds a one-level Undo of both, which the
-original does not have (`docs/ui_spec.md` section 18; `Engine::keep_undo`, `Engine::undo_init`).
+`orb_player::Command::InitSong` and `InitLoop`. orb adds Undo and Redo of both, which the
+original does not have (`docs/ui_spec.md` section 18; `Engine::track_step`, `Engine::swap_step`).
 One difference: orb removes the nodes of a range
 in one pass and an insert moves the pool's later nodes (`seq::Pool`), so Initialize Loop on a song of
 99000 events costs about 3 ms in the audio callback (`seq::tests::init_cost`, release build, the

@@ -274,7 +274,7 @@ fn undo_gives_back_the_song_before_the_command() {
             assert!(on, "{name}: Undo is enabled");
             h.click(r.center());
             h.calls(3);
-            assert_eq!(h.app.undo_name(), None, "one level");
+            assert_eq!(h.app.undo_name(), None, "nothing before it");
             assert_eq!(h.app.status, Some(format!("{name} undone")));
             assert!(h.app.doc.modified);
             assert!(
@@ -285,24 +285,29 @@ fn undo_gives_back_the_song_before_the_command() {
     }
 }
 
-/// A pattern command after an Initialize takes the Undo over, and the reverse.
+/// The pattern commands and the Initialize commands are steps of one history.
 #[test]
-fn pattern_commands_and_initialize_share_the_one_undo() {
+fn pattern_commands_and_initialize_share_the_history() {
     let mut h = Harness::open("init_loop.rbs");
+    let start = h.saved();
     h.app.command(Cmd::InitLoop);
     h.calls(3);
     assert_eq!(h.app.undo_name(), Some("Initialize Loop"));
+    let looped = h.saved();
     h.app.command(Cmd::ClearPattern);
     h.calls(3);
     assert_eq!(h.app.undo_name(), Some("Clear Pattern"));
+    // the loop holds the devices' values already: nothing changes, no step
     h.app.command(Cmd::InitLoop);
     h.calls(3);
-    assert_eq!(h.app.undo_name(), Some("Initialize Loop"));
-    // that Undo puts back the tracks only: the cleared pattern stays cleared
-    let cleared = h.app.link.as_ref().unwrap().pattern(0, 9).to_vec();
+    assert_eq!(h.app.undo_name(), Some("Clear Pattern"));
     h.app.command(Cmd::Undo);
     h.calls(3);
-    assert_eq!(h.app.link.as_ref().unwrap().pattern(0, 9), &cleared[..]);
+    assert!(h.saved() == looped);
+    h.app.command(Cmd::Undo);
+    h.calls(3);
+    assert!(h.saved() == start);
+    assert_eq!(h.app.undo_name(), None);
 }
 
 /// Undo while the song plays: the song goes on and the tracks are the ones before the command.

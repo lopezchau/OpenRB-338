@@ -35,6 +35,7 @@
 
 #[cfg(test)]
 mod merge_tests;
+pub mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -183,15 +184,6 @@ impl Pool {
         gone_before
     }
 
-    /// This pool becomes a copy of `src`, every list (the recordings too), within its capacity:
-    /// no allocation when `src` fits, as a pool always does (the snapshot of orb's Undo of the
-    /// Initialize commands, task-306).
-    pub fn copy_from(&mut self, src: &Pool) {
-        self.nodes.clear();
-        self.nodes.extend_from_slice(&src.nodes);
-        self.ends = src.ends;
-    }
-
     /// Empties list k.
     fn clear(&mut self, k: usize) {
         let (s, e) = (self.start(k), self.ends[k]);
@@ -202,7 +194,8 @@ impl Pool {
     }
 
     /// This pool becomes a copy of `src`'s track lists (0..9), with empty recording lists,
-    /// within its capacity (the callback's copy for the UI, `orb_player::Tracks`).
+    /// within its capacity: no allocation, as a song's lists always fit (the callback's copy for
+    /// the UI, `orb_player::Tracks`, and the steps of orb's Undo, [`steps`]).
     pub fn copy_tracks_from(&mut self, src: &Pool) {
         let n = src.ends[TRACKS - 1];
         self.nodes.clear();
@@ -826,6 +819,8 @@ pub struct Sequencer {
     pub loop_ends: u32,
     /// Not in the original: the merge's new nodes ([`MergeBuf`]).
     buf: MergeBuf,
+    /// Not in the original: the steps of orb's Undo and Redo ([`steps`], task-386).
+    steps: steps::Steps,
 }
 
 impl Default for Sequencer {
@@ -856,6 +851,7 @@ impl Default for Sequencer {
             stop_at_loop_end: false,
             loop_ends: 0,
             buf: MergeBuf::default(),
+            steps: steps::Steps::default(),
         }
     }
 }
@@ -1098,6 +1094,8 @@ impl Sequencer {
             if self.song_mode() {
                 self.chase_all(t, devices);
             }
+            // orb's own: the recording pass ends here, every way out of recording included
+            self.end_pass();
         }
         self.globals.byte2 = v;
     }
@@ -1137,20 +1135,6 @@ impl Sequencer {
             let t = self.tick_pos();
             self.chase_all(t, devices);
         }
-    }
-
-    /// Not in the original: orb's Undo of Edit's Initialize commands (task-306). Every list
-    /// becomes `pool`'s (an O(1) swap; `pool` gets the lists as they were), each track's
-    /// applied pointer goes to the first node after the current tick, and [`Sequencer::refresh`]
-    /// applies the restored tracks as the command's own last step does.
-    pub fn swap_pool(&mut self, pool: &mut Pool, devices: &mut Devices) {
-        std::mem::swap(&mut self.pool, pool);
-        let t = self.tick_pos();
-        for tr in &mut self.tracks {
-            tr.next = tr.state_at(&self.pool, t).1;
-        }
-        self.revision += 1;
-        self.refresh(devices);
     }
 
     /// The nodes this song's pool has free (the module doc).

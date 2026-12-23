@@ -11,7 +11,8 @@
 //! 1. a named device that is missing opens the system default instead (a note);
 //! 2. a request that fails to open opens the default request (an error);
 //! 3. the default request that fails leaves the panel without sound (an error), and the controller
-//!    tries again on the system default device every two seconds, silently.
+//!    tries again on the system default device every two seconds, silently. Meanwhile it applies
+//!    the UI's commands to the engine ([`Audio::idle`]), so the song can be edited.
 
 use std::time::{Duration, Instant};
 
@@ -96,10 +97,15 @@ impl Controller {
 
     /// Looks at the stream: a lost device is replaced by the system default, a changed system
     /// default is followed, a stall is reported once, and a controller without a stream tries
-    /// again. Cheap enough to call on every frame.
+    /// again and runs the engine's commands. Cheap enough to call on every frame.
     pub fn poll(&mut self) -> Vec<Event> {
         let Some(s) = &self.stream else {
-            return self.retry();
+            let events = self.retry();
+            // still no stream: the engine takes the commands here, without sound
+            if let Some(a) = &mut self.audio {
+                a.idle();
+            }
+            return events;
         };
         if let Some(why) = s.failure() {
             if s.health().device_gone() {
@@ -233,5 +239,33 @@ impl Controller {
             },
             Err(_) => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, Player};
+
+    /// Without a stream the commands take effect at the next poll, and nothing plays on.
+    #[test]
+    fn without_a_stream_the_commands_are_applied() {
+        let tables = std::sync::Arc::new(orb_engine::tables::Tables::new());
+        let (mut p, audio) = Player::new(tables, None);
+        let mut c = Controller {
+            stream: None,
+            audio: Some(audio),
+            request: Request::default(),
+            checked: Instant::now(),
+            stall_reported: false,
+        };
+        assert!(p.send(Command::Tempo(99_000)).is_ok());
+        assert!(p.send(Command::Play).is_ok());
+        for _ in 0..3 {
+            assert!(c.poll().is_empty());
+        }
+        let s = *p.snapshot();
+        assert_eq!((s.tempo, s.playing, s.tick), (99_000, true, 0));
+        assert_eq!(s.frames, 3 * crate::CALL_FRAMES as u64);
     }
 }

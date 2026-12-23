@@ -12,8 +12,9 @@
 //!   song's template, come along); see [`Load`];
 //! - [`Command::Mod`] and [`Command::Preview`]: a kit id, the [`SampleSet`] sent once before
 //!   ([`ToWorklet::Kit`]); a preview sample of no kit goes as its audio;
-//! - [`Command::InitSong`] and [`Command::InitLoop`]: nothing, their box is an empty [`Pool`] made
-//!   in the worklet.
+//! - [`Command::InitSong`], [`Command::InitLoop`] and [`Command::RecordPass`]: their step's id; its
+//!   empty pool is made as the worklet decodes the command, which allocates, on the rendering
+//!   thread between two quanta, as a Load does there.
 //!
 //! The worklet answers with [`FromWorklet`]: a snapshot after every engine call, the tracks when
 //! they change.
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use orb_engine::frame::edit::PATTERNS;
 use orb_engine::frame::{ChannelParams, Gate, MixerParams, NoteClock, Sounding};
 use orb_engine::samples::{COUNT, FIRST_ID, Sample, SampleSet};
+use orb_engine::seq::steps::TrackStep;
 use orb_engine::seq::{Event, Pool};
 use orb_engine::song::{Batch, Device, Globals, LoadForm, LoadSource, Song, TrackEvent};
 
@@ -380,7 +382,7 @@ mod c {
     pub const VINTAGE: u8 = 16;
     pub const INIT_SONG: u8 = 17;
     pub const INIT_LOOP: u8 = 18;
-    pub const UNDO_INIT: u8 = 19;
+    pub const TRACKS_SWAP: u8 = 19;
     pub const PARAM: u8 = 20;
     pub const MASTER: u8 = 21;
     pub const CHANNEL_ENABLED: u8 = 22;
@@ -397,6 +399,8 @@ mod c {
     pub const PREVIEW_STOP: u8 = 33;
     pub const STOP_AT_LOOP_END: u8 = 34;
     pub const NEXT_CLEAR: u8 = 35;
+    pub const RECORD_PASS: u8 = 36;
+    pub const TRACKS_FORGET: u8 = 37;
 }
 
 fn write_note_clock(w: &mut W, n: &NoteClock) {
@@ -511,9 +515,26 @@ fn write_command(w: &mut W, cmd: &Command) -> bool {
             w.u8(c::VINTAGE);
             w.bool(*v);
         }
-        Command::InitSong(_) => w.u8(c::INIT_SONG),
-        Command::InitLoop(_) => w.u8(c::INIT_LOOP),
-        Command::UndoInit => w.u8(c::UNDO_INIT),
+        Command::InitSong(s) => {
+            w.u8(c::INIT_SONG);
+            w.u32(s.id);
+        }
+        Command::InitLoop(s) => {
+            w.u8(c::INIT_LOOP);
+            w.u32(s.id);
+        }
+        Command::RecordPass(s) => {
+            w.u8(c::RECORD_PASS);
+            w.u32(s.id);
+        }
+        Command::TracksSwap(id) => {
+            w.u8(c::TRACKS_SWAP);
+            w.u32(*id);
+        }
+        Command::TracksForget(id) => {
+            w.u8(c::TRACKS_FORGET);
+            w.u32(*id);
+        }
         Command::Param {
             device,
             ctrl,
@@ -657,9 +678,11 @@ fn read_command(r: &mut Rd) -> R<Command> {
         c::TEMPO => Command::Tempo(r.u32()?),
         c::SHUFFLE => Command::Shuffle(r.u8()?),
         c::VINTAGE => Command::Vintage(r.bool()?),
-        c::INIT_SONG => Command::InitSong(Box::new(Pool::new())),
-        c::INIT_LOOP => Command::InitLoop(Box::new(Pool::new())),
-        c::UNDO_INIT => Command::UndoInit,
+        c::INIT_SONG => Command::InitSong(TrackStep::new(r.u32()?)),
+        c::INIT_LOOP => Command::InitLoop(TrackStep::new(r.u32()?)),
+        c::RECORD_PASS => Command::RecordPass(TrackStep::new(r.u32()?)),
+        c::TRACKS_SWAP => Command::TracksSwap(r.u32()?),
+        c::TRACKS_FORGET => Command::TracksForget(r.u32()?),
         c::PARAM => Command::Param {
             device: r.device()?,
             ctrl: r.u8()?,
@@ -872,9 +895,12 @@ pub enum FromWorklet {
     /// The state after an engine call. `received` is the count of [`ToWorklet`] messages the
     /// worklet had taken before that call, which the call has applied
     /// ([`crate::remote::Player::unapplied`]).
+    /// `idle`: no quantum was rendered, the commands were applied while the context does not run
+    /// ([`crate::worklet::Host::idle`]).
     Snapshot {
         snapshot: Box<Snapshot>,
         received: u64,
+        idle: bool,
     },
     /// The current song's tracks, after they changed ([`crate::Player::tracks`]).
     Tracks(Box<Tracks>),
@@ -887,6 +913,13 @@ const F_READY: u8 = 1;
 const F_SNAPSHOT: u8 = 2;
 const F_TRACKS: u8 = 3;
 const F_ERROR: u8 = 4;
+const F_IDLE: u8 = 5;
+
+/// Whether the encoded message `b` shows that the worklet renders: the snapshot after an engine
+/// call.
+pub fn rendered(b: &[u8]) -> bool {
+    b.first() == Some(&F_SNAPSHOT)
+}
 
 fn write_live(w: &mut W, l: &LiveBlock) {
     w.bytes(l.as_slice());
@@ -981,6 +1014,9 @@ fn write_snapshot(w: &mut W, s: &Snapshot) {
     w.u64(s.output_errors);
     w.bool(s.host_sync);
     w.u64(s.midi_in);
+    w.u32(s.steps.done);
+    w.u64(s.steps.kept as u64);
+    w.u64((s.steps.kept >> 64) as u64);
 }
 
 fn read_snapshot(r: &mut Rd) -> R<Snapshot> {
@@ -1040,6 +1076,8 @@ fn read_snapshot(r: &mut Rd) -> R<Snapshot> {
     s.output_errors = r.u64()?;
     s.host_sync = r.bool()?;
     s.midi_in = r.u64()?;
+    s.steps.done = r.u32()?;
+    s.steps.kept = r.u64()? as u128 | (r.u64()? as u128) << 64;
     Ok(s)
 }
 
@@ -1070,8 +1108,12 @@ impl FromWorklet {
                 w.u8(F_READY);
                 w.u32(*rate);
             }
-            FromWorklet::Snapshot { snapshot, received } => {
-                w.u8(F_SNAPSHOT);
+            FromWorklet::Snapshot {
+                snapshot,
+                received,
+                idle,
+            } => {
+                w.u8(if *idle { F_IDLE } else { F_SNAPSHOT });
                 w.u64(*received);
                 write_snapshot(&mut w, snapshot);
             }
@@ -1086,13 +1128,15 @@ impl FromWorklet {
 
     pub fn decode(b: &[u8]) -> Result<FromWorklet, Malformed> {
         let mut r = Rd(b);
-        let m = match r.u8()? {
+        let tag = r.u8()?;
+        let m = match tag {
             F_READY => FromWorklet::Ready { rate: r.u32()? },
-            F_SNAPSHOT => {
+            F_SNAPSHOT | F_IDLE => {
                 let received = r.u64()?;
                 FromWorklet::Snapshot {
                     snapshot: Box::new(read_snapshot(&mut r)?),
                     received,
+                    idle: tag == F_IDLE,
                 }
             }
             F_TRACKS => {
@@ -1174,9 +1218,11 @@ mod tests {
             Command::Tempo(133_000),
             Command::Shuffle(64),
             Command::Vintage(true),
-            Command::InitSong(Box::new(Pool::new())),
-            Command::InitLoop(Box::new(Pool::new())),
-            Command::UndoInit,
+            Command::InitSong(TrackStep::new(7)),
+            Command::InitLoop(TrackStep::new(8)),
+            Command::RecordPass(TrackStep::new(9)),
+            Command::TracksSwap(7),
+            Command::TracksForget(70_000),
             Command::Param {
                 device: Device::Delay,
                 ctrl: 3,
@@ -1281,6 +1327,10 @@ mod tests {
             output_errors: 9,
             host_sync: true,
             midi_in: 77,
+            steps: orb_engine::seq::steps::Report {
+                done: 12,
+                kept: 5 << 100 | 3,
+            },
             ..Snapshot::default()
         };
         s.mixer.master = 12;
@@ -1296,8 +1346,20 @@ mod tests {
         let m = FromWorklet::Snapshot {
             snapshot: Box::new(s),
             received: 42,
+            idle: false,
         };
         assert_eq!(FromWorklet::decode(&m.encode()).unwrap(), m);
+        assert!(rendered(&m.encode()));
+        let FromWorklet::Snapshot { snapshot, .. } = m else {
+            unreachable!()
+        };
+        let m = FromWorklet::Snapshot {
+            snapshot,
+            received: 43,
+            idle: true,
+        };
+        assert_eq!(FromWorklet::decode(&m.encode()).unwrap(), m);
+        assert!(!rendered(&m.encode()), "no sign of a rendering worklet");
     }
 
     /// Task-354: the waiting song goes as its id and the load's recipe.

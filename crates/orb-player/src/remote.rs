@@ -406,7 +406,9 @@ impl Player {
             }
             match FromWorklet::decode(&b) {
                 Ok(FromWorklet::Ready { rate }) => self.rate = Some(rate),
-                Ok(FromWorklet::Snapshot { snapshot, received }) => {
+                Ok(FromWorklet::Snapshot {
+                    snapshot, received, ..
+                }) => {
                     self.snapshot = *snapshot;
                     self.snapshot.frames += self.frames_base;
                     self.snapshot.generation += self.generation_base;

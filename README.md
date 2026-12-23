@@ -40,7 +40,7 @@ and Windows.
 - **Audio export** of the loop to WAV, FLAC or Ogg Vorbis.
 - **Plays from the computer keyboard:** program the synths and select patterns without a mouse
   (Help > Keyboard Shortcuts).
-- **Pattern commands:** cut, copy, paste and duplicate a pattern, with one level of undo (the
+- **Pattern commands:** cut, copy, paste and duplicate a pattern, with undo and redo (the
   Edit menu).
 - **A VST 3 instrument plugin** with the same engine and panel (see The plugin below).
   Besides the Mix it has outputs for the 303-1, 303-2, 808 and 909, tapped like ReBirth's

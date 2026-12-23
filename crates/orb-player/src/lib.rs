@@ -125,6 +125,7 @@ use orb_engine::frame::{
 use orb_engine::process::ProcessState;
 use orb_engine::samples::{Retired, STARTUP_ID, Sample, SampleSet};
 use orb_engine::seq::Pool;
+use orb_engine::seq::steps::{Report, TrackStep};
 use orb_engine::song::{Device, LoadSource, Song};
 use orb_engine::tables::Tables;
 
@@ -228,17 +229,23 @@ pub enum Command {
     Vintage(bool),
     /// Song msg 28, the Edit menu's Initialize Song from Pattern Mode ([`Engine::init_song`]):
     /// every track keeps only its tick-0 events, which take the devices' pattern-mode values.
-    /// The box, made off the audio thread, takes the lists before the command for orb's Undo
-    /// ([`Engine::keep_undo`]); the snapshot it replaces goes back through the garbage queue.
-    InitSong(Box<Pool>),
+    /// The step, made off the audio thread, is orb's Undo of it ([`Engine::track_step`]).
+    InitSong(TrackStep),
     /// Song msg 29, the Edit menu's Initialize Loop from Pattern Mode ([`Engine::init_loop`]):
     /// the loop's events are replaced by the devices' pattern-mode values at the loop start.
-    /// The box as for [`Command::InitSong`].
-    InitLoop(Box<Pool>),
-    /// orb's Undo of the last Initialize command ([`Engine::undo_init`], not a message of the
-    /// original's): the kept lists come back in one swap; the lists it lets go of go back
-    /// through the garbage queue.
-    UndoInit,
+    /// The step as for [`Command::InitSong`].
+    InitLoop(TrackStep),
+    /// After [`Command::Record`]`(true)`, or after a write to the tracks while record is on:
+    /// what is recorded until record goes off, by whatever way, is this step
+    /// ([`orb_engine::seq::Sequencer::begin_pass`]). Not a message of the original's.
+    RecordPass(TrackStep),
+    /// orb's Undo or Redo of the track step of this id ([`Engine::swap_step`], not a message of
+    /// the original's): the song's track lists and the step's change places.
+    TracksSwap(u32),
+    /// The UI's history let go of the track step of this id
+    /// ([`orb_engine::seq::Sequencer::forget_step`]); its pool goes back through the garbage
+    /// queue.
+    TracksForget(u32),
     /// A device controller as a track event sets it (slot 11; [`Engine::set_param`]); for the
     /// controllers it takes, the same store as the panel's messages ([`Command::DeviceParam`],
     /// [`Command::MixerGlobal`] ids 1 and 2, [`Command::MixerChannel`] fields 1..4). The pattern
@@ -393,7 +400,7 @@ pub enum Garbage {
     Bytes(Box<[u8]>),
     Mod(Box<ModSwap>),
     Preview(Box<Preview>),
-    /// A song's track lists: an Undo snapshot replaced, or the lists an Undo let go of.
+    /// The track lists of an Undo step let go of.
     Pool(Box<Pool>),
 }
 
@@ -435,7 +442,9 @@ impl LiveBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Snapshot {
     /// The frames the engine has rendered (44.1 kHz), a multiple of the call size
-    /// ([`CALL_FRAMES`] unless the player was made with [`Player::with_call_frames`]).
+    /// ([`CALL_FRAMES`] unless the player was made with [`Player::with_call_frames`]), and one
+    /// call's more for each [`Audio::idle`], which renders nothing. So it tells which snapshot
+    /// is newer; it is no clock.
     pub frames: u64,
     /// The songs made current so far (0: the initial empty song).
     pub generation: u32,
@@ -502,6 +511,9 @@ pub struct Snapshot {
     /// The MIDI messages received so far ([`Audio::midi_received`]): the MIDI LED lights when
     /// it changes.
     pub midi_in: u64,
+    /// What became of the current song's last track steps (orb's Undo,
+    /// [`orb_engine::seq::steps`]).
+    pub steps: Report,
 }
 
 /// The current song's track events (task-057), as the callback last copied them: after a song
@@ -802,6 +814,22 @@ impl Audio {
         }
     }
 
+    /// An engine call's place while no output stream runs the callback
+    /// ([`crate::control::Controller::poll`], and [`crate::worklet::Host::idle`] on the web): the
+    /// queued commands are applied and the snapshot and the tracks published, so the UI's edits
+    /// take effect without sound. Nothing is rendered: a playing song stands.
+    pub fn idle(&mut self) {
+        self.drain();
+        // the UI takes a snapshot as newer than its commands by its frames
+        self.frames += self.call_frames as u64;
+        self.publish();
+    }
+
+    /// The commands queued and not applied yet.
+    pub fn waiting(&self) -> usize {
+        self.commands.slots()
+    }
+
     /// One engine call: the queued commands, then the call's frames, then the snapshot.
     fn call(&mut self) {
         self.drain();
@@ -818,6 +846,25 @@ impl Audio {
             }
             let Ok(c) = self.commands.pop() else { break };
             self.apply(c);
+        }
+        self.hand_back();
+    }
+
+    /// Hands the pools the Undo steps let go of to the UI thread, while the garbage queue has
+    /// more room than what [`Audio::room_for`] counts on (a box command's slots and a pending
+    /// song's Play).
+    fn hand_back(&mut self) {
+        let engines = [Some(&mut self.current), self.pending.as_mut()];
+        for e in engines.into_iter().flatten() {
+            while self.garbage.slots() > GARBAGE_PER_COMMAND + 1 {
+                let Some(p) = e.frame.seq.take_spent() else {
+                    break;
+                };
+                if let Err(rtrb::PushError::Full(g)) = self.garbage.push(Garbage::Pool(p)) {
+                    // unreachable: there was room
+                    std::mem::forget(g);
+                }
+            }
         }
     }
 
@@ -850,7 +897,17 @@ impl Audio {
     /// command that carries no box, `Play` included, fits whatever the UI side has collected,
     /// except the two that drop a waiting song ([`Command::NextClear`],
     /// [`Command::StopAtLoopEnd`]`(false)`), which take a slot for it.
+    ///
+    /// The commands with an Undo step's pool put nothing into the queue themselves: they wait
+    /// while the song holds as many pools as it can
+    /// ([`orb_engine::seq::Sequencer::step_room`]).
     pub fn room_for(&self, c: &Command) -> bool {
+        if matches!(
+            c,
+            Command::InitSong(_) | Command::InitLoop(_) | Command::RecordPass(_)
+        ) {
+            return self.newest().frame.seq.step_room();
+        }
         let pending = self.pending.is_some() as usize;
         let need = match c {
             Command::Play => pending,
@@ -858,9 +915,6 @@ impl Audio {
             | Command::Pattern { .. }
             | Command::Mod(_)
             | Command::Preview(_)
-            | Command::InitSong(_)
-            | Command::InitLoop(_)
-            | Command::UndoInit
             | Command::Load(_)
             | Command::Next { .. } => GARBAGE_PER_COMMAND + pending,
             // they drop the waiting song, if there is one (and keep the slot of a pending song's
@@ -1013,23 +1067,13 @@ impl Audio {
             Command::Tempo(t) => self.target().set_tempo(t),
             Command::Shuffle(v) => self.target().set_shuffle(v),
             Command::Vintage(on) => self.target().set_vintage(on as u8),
-            Command::InitSong(snapshot) => {
-                if let Some(old) = self.target().keep_undo(snapshot) {
-                    self.throw(Garbage::Pool(old));
-                }
-                self.target().init_song();
+            Command::InitSong(step) => self.target().track_step(step, Engine::init_song),
+            Command::InitLoop(step) => self.target().track_step(step, Engine::init_loop),
+            Command::RecordPass(step) => self.target().frame.seq.begin_pass(step),
+            Command::TracksSwap(id) => {
+                self.target().swap_step(id);
             }
-            Command::InitLoop(snapshot) => {
-                if let Some(old) = self.target().keep_undo(snapshot) {
-                    self.throw(Garbage::Pool(old));
-                }
-                self.target().init_loop();
-            }
-            Command::UndoInit => {
-                if let Some(old) = self.target().undo_init() {
-                    self.throw(Garbage::Pool(old));
-                }
-            }
+            Command::TracksForget(id) => self.target().frame.seq.forget_step(id),
             Command::Param {
                 device,
                 ctrl,
@@ -1221,6 +1265,7 @@ impl Audio {
         s.output_errors = self.output_errors;
         s.host_sync = self.host_sync;
         s.midi_in = self.midi_in;
+        s.steps = f.seq.steps_report();
         self.last = *s;
         self.snapshot.publish();
         // the tracks, when they changed: copied into lists that have the room

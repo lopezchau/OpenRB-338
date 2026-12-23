@@ -153,8 +153,6 @@ pub struct App {
     /// The JSON Edit > Copy Pattern or Cut Pattern took, for the system clipboard at the end of
     /// the frame.
     pub(crate) clip_text: Option<String>,
-    /// What Edit > Undo puts back (`App::undo`).
-    pub(crate) undo: Option<crate::menu::Undo>,
     /// The 303 pattern editors' windows, by 303 (Edit > 303-1 and 303-2 Pattern Editor...,
     /// tasks 274 and 290).
     pub(crate) editors: [crate::pattern_editor::Editor; 2],
@@ -251,6 +249,8 @@ pub struct App {
     /// What the info window drew last (`App::info_shown`).
     pub(crate) info_shown: Option<crate::info::SongInfo>,
     pub(crate) events_seen: usize,
+    /// The pointer presses so far ([`crate::link::Link::gesture`]).
+    presses: u64,
     pub(crate) allow_close: bool,
     /// The window title last sent (`App::update_title`).
     pub title: String,
@@ -326,7 +326,7 @@ impl App {
             status: None,
             clipboard: crate::clipboard::Clipboard::memory(),
             clip_text: None,
-            undo: None,
+            presses: 0,
             editors: [
                 crate::pattern_editor::Editor::new(0),
                 crate::pattern_editor::Editor::new(1),
@@ -1739,6 +1739,17 @@ impl App {
             self.status = Some(n);
         }
         self.check_audio(ui.ctx());
+        // the panel's edits of one pointer press, from the press to the release, are one step of
+        // the history
+        let (pressed, held) = ui.input(|i| {
+            let p = &i.pointer;
+            let held = p.any_down() || p.any_pressed() || p.any_released();
+            (p.any_pressed(), held)
+        });
+        self.presses += u64::from(pressed);
+        if let Some(link) = &mut self.link {
+            link.gesture = held.then_some(self.presses);
+        }
         // the MIDI input's messages (task-373), before the panel is drawn (its LED)
         let t = ui.input(|i| i.time);
         self.midi_frame(ui.ctx(), t);
@@ -2011,10 +2022,14 @@ impl App {
         self.resize_until = t.until;
     }
 
-    /// The Edit menu's keys: Ctrl/Cmd+Z and +D, and egui's Cut, Copy and Paste events
-    /// (docs/ui_spec.md section 16). A Cut or Copy while a window's text is selected is the
-    /// text's.
+    /// The Edit menu's keys: Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z and Ctrl/Cmd+D, and egui's Cut, Copy and
+    /// Paste events (docs/ui_spec.md section 16). A Cut or Copy while a window's text is
+    /// selected is the text's.
     fn pattern_keys(&mut self, ui: &Ui) {
+        // Redo first: a key with Shift down also matches Undo's
+        if shortcuts::consume(ui, &shortcuts::REDO) {
+            self.command(Cmd::Redo);
+        }
         if shortcuts::consume(ui, &shortcuts::UNDO) {
             self.command(Cmd::Undo);
         }

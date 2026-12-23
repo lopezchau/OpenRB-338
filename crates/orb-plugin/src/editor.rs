@@ -444,8 +444,14 @@ impl EditorApp {
         // the clock's thread ends (dropping it stops it), and the probe's
         let (clock, probe) = (self.clock.take(), self.probe.take());
         let _ = guard("editor close", move || drop((clock, probe)));
-        // dropping the panel (an open gesture ends); a panic in its drop is logged
-        let app = self.app.take();
+        // the history goes on in the next window; then dropping the panel (an open gesture
+        // ends); a panic in its drop is logged
+        let mut app = self.app.take();
+        let _ = guard("editor close", || {
+            if let Some(h) = app.as_mut().and_then(App::take_history) {
+                self.params.keep_history(h);
+            }
+        });
         let _ = guard("editor close", move || drop(app));
         // the randomizer's overlay ends with the editor: the engine plays the song's patterns
         // again (task-379)
@@ -508,6 +514,10 @@ impl NiceEguiApp for EditorApp {
             // Edit > Paste Pattern reads the system clipboard directly (task-287; the tests
             // build the app with `editor_app*`, which keep a memory clipboard)
             app.clipboard = orb_ui::clipboard::Clipboard::System;
+            // Undo and Redo go on from the window before (task-386)
+            if let Some(h) = self.params.take_history() {
+                app.set_history(h);
+            }
             // the logo animation only for a new instance (task-219)
             if self.params.take_intro() {
                 app.enable_logo_anim();

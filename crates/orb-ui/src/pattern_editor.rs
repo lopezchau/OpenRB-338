@@ -8,8 +8,8 @@
 //! Every change is one whole-pattern write through [`App::write_pattern`], the path of the Edit
 //! menu's pattern commands and of the 303's Clear (`crate::link::Link::set_pattern`: the link's
 //! pattern mirror, msg 41 sub 44 to the engine, the panel's step views; the song is marked
-//! modified and the one-level Undo holds the former bytes). A drag is one change: its writes
-//! keep the Undo of its first.
+//! modified and the change is a step of Edit > Undo). A drag is one change: its writes are one
+//! step.
 //!
 //! The pure functions over a pattern's bytes ([`with_note`], [`shifted`], [`transposed`] and
 //! the like) are the edits; [`Act`] is what the window asks for, run by [`App::editor_act`].
@@ -274,7 +274,7 @@ pub struct Editor {
     /// The window's placing and place.
     win: Placing,
     gesture: Option<Gesture>,
-    /// A drag of the Length value wrote already (it keeps the Undo of its first change).
+    /// A drag of the Length value wrote already (its changes are one step of the history).
     length_wrote: bool,
     /// Whether the mouse was down on the piano roll and on the flag rows at the last frame.
     notes_down: bool,
@@ -466,7 +466,7 @@ impl App {
     }
 
     /// The pattern of the editor of 303 `k` as the link holds it, after the panel's pending
-    /// events were noted (an edit of the panel forgets the Undo first) and sent; `None` without
+    /// events were noted (an edit of the panel is a step of its own) and sent; `None` without
     /// a song.
     fn editor_bytes(&mut self, k: usize) -> Option<Vec<u8>> {
         self.link.as_ref()?;
@@ -477,7 +477,7 @@ impl App {
     }
 
     /// Writes `f` of the pattern of the editor of 303 `k` for the command `what`; with `keep` (a
-    /// drag that wrote already) the Undo stays the one of the drag's first write. Whether it
+    /// drag that wrote already) the change joins the step of the drag's first write. Whether it
     /// changed.
     fn editor_edit(
         &mut self,
@@ -491,16 +491,7 @@ impl App {
         };
         let p = self.editors[k].pattern;
         let after = f(&before);
-        let prev = if keep { self.undo.clone() } else { None };
-        let changed = self.write_pattern(k, p, &after, what);
-        if changed
-            && let Some(u) = prev
-            && u.row == k
-            && u.pattern == p
-        {
-            self.undo = Some(u);
-        }
-        changed
+        self.write_pattern_as(k, p, &after, what, keep)
     }
 
     /// Runs what the window of 303 `k` asked for.

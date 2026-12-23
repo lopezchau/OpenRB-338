@@ -11,6 +11,7 @@
 //!   copies the message there, then `orb_receive(len)` takes it.
 //! - `orb_render(frames) -> ptr`: renders a quantum; `frames` f32 of the left channel at `ptr`,
 //!   then `frames` of the right.
+//! - `orb_idle()`: applies the messages' commands without rendering, while no quantum runs.
 //! - `orb_outgoing() -> len`: the next message for the UI is at `orb_outgoing_ptr()` (0: none).
 //! - `orb_panic_len()`, `orb_panic_ptr()`: the message of a panic, after a call trapped. A panic
 //!   hook keeps it in a cell of its own, which no call holds, so it is there even when the call
@@ -77,6 +78,16 @@ pub extern "C" fn orb_receive(len: u32) {
         let State { host, input, .. } = s;
         if let Some(h) = host {
             h.receive(&input[..(len as usize).min(input.len())]);
+        }
+    })
+}
+
+/// Applies the commands taken, without rendering ([`Host::idle`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn orb_idle() {
+    with(|s| {
+        if let Some(h) = &mut s.host {
+            h.idle();
         }
     })
 }

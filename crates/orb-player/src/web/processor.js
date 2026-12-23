@@ -5,12 +5,16 @@
 //
 // Messages from the UI (ArrayBuffers of orb_player::wire) are copied into the module as they
 // arrive, between render quanta; process() renders one quantum and posts what the module has
-// for the UI. A trap of the module ends the playing: an Error message (wire tag 4) goes to the
+// for the UI. While no quantum runs (a suspended or interrupted context) the message handler has
+// the module apply the commands and posts the answer (idle()). A trap of the module ends the playing: an Error message (wire tag 4) goes to the
 // UI and the node outputs silence from then on.
 //
 // Every second the processor also posts {stats: {...}} (a plain object, not a wire message):
 // the quanta rendered and the longest gap between two process() calls by Date.now(), for the
 // test page (crates/orb-web-demo).
+
+// No quantum for this long (ms) means that the context does not run.
+const IDLE_MS = 200;
 
 class OrbProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -42,6 +46,15 @@ class OrbProcessor extends AudioWorkletProcessor {
     this.call(() => this.ex.orb_init(rate));
     for (const m of this.queue) this.take(m);
     this.queue = [];
+    this.idle();
+    this.drain();
+  }
+
+  // Without quanta the commands are applied here: this thread runs no quantum meanwhile. The
+  // song does not move.
+  idle() {
+    if (this.stalled || this.dead || Date.now() - this.lastCall < IDLE_MS) return;
+    this.call(() => this.ex.orb_idle());
     this.drain();
   }
 
@@ -83,7 +96,10 @@ class OrbProcessor extends AudioWorkletProcessor {
     }
     if (!(data instanceof ArrayBuffer)) return;
     if (this.ex === null) this.queue.push(data);
-    else this.take(data);
+    else {
+      this.take(data);
+      this.idle();
+    }
   }
 
   take(buf) {

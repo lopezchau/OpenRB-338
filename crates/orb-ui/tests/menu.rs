@@ -1136,6 +1136,24 @@ fn the_undo_item_names_its_command_and_ctrl_z_runs_it() {
     let (_, shapes) = open_menu_with(&mut h, "Cut Pattern");
     assert!(shapes.contains("\"Undo\""));
     assert_eq!(h.app.edit_item("Undo").map(|i| i.1), Some(false));
+    // Redo, by its item and by Shift+Ctrl/Cmd+Z, which is not Undo's key
+    assert!(shapes.contains("\"Redo Paste Pattern\""));
+    click_edit_item(&mut h, "Redo");
+    assert_eq!(pattern(&h, 2, 1), bd_pattern());
+    let (_, shapes) = open_menu_with(&mut h, "Cut Pattern");
+    assert!(shapes.contains("\"Undo Paste Pattern\"") && shapes.contains("\"Redo\""));
+    assert_eq!(h.app.edit_item("Redo").map(|i| i.1), Some(false));
+    click_edit_item(&mut h, "Undo");
+    let shift = |pressed| Event::Key {
+        key: egui::Key::Z,
+        physical_key: Some(egui::Key::Z),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+    };
+    h.frame(vec![shift(true)]);
+    h.frame(vec![shift(false)]);
+    assert_eq!(pattern(&h, 2, 1), bd_pattern());
 }
 
 #[test]

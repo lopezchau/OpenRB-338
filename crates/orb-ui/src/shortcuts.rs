@@ -25,6 +25,9 @@ pub const MODS_INFO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::I);
 /// Edit > Undo.
 pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+/// Edit > Redo (task-386): Shift makes it its own key, as [`MODS_INFO`].
+pub const REDO: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 /// Edit > Cut, Copy and Paste Pattern, for their text only: the keys arrive as egui's Cut, Copy
 /// and Paste events (docs/ui_spec.md section 16).
 pub const CUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::X);
@@ -115,6 +118,12 @@ mod tests {
     fn mods_info_is_shift_i() {
         assert_eq!(text_for(&MODS_INFO, true), "Shift+Cmd+I");
         assert_eq!(text_for(&MODS_INFO, false), "Ctrl+Shift+I");
+    }
+
+    #[test]
+    fn redo_is_shift_undo() {
+        assert_eq!(text_for(&REDO, true), "Shift+Cmd+Z");
+        assert_eq!(text_for(&REDO, false), "Ctrl+Shift+Z");
     }
 
     #[test]

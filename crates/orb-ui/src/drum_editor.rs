@@ -12,7 +12,7 @@
 //!
 //! Every change is one whole-pattern write through [`App::write_pattern`] (the Edit menu's
 //! path, `crate::link::Link::set_pattern`), as in the 303 editor (`crate::pattern_editor`): it
-//! is heard, marks the song modified, shows on the panel and is undone by the one-level Undo. A
+//! is heard, marks the song modified, shows on the panel and is undone by Edit > Undo. A
 //! drag is one change. The window's frame is `crate::editor_frame`, shared with the 303 editor.
 //!
 //! The randomizer (task-383) is the 303 editor's (`crate::randomizer_panel`) with the drums'
@@ -563,7 +563,7 @@ pub struct DrumEditor {
     held: Option<Entry>,
     win: Placing,
     gesture: Option<Paint>,
-    /// A drag of the Length value wrote already (it keeps the Undo of its first change).
+    /// A drag of the Length value wrote already (its changes are one step of the history).
     length_wrote: bool,
     /// Whether the mouse was down on the drum rows and on the AC row at the last frame.
     drums_down: bool,
@@ -756,7 +756,7 @@ impl App {
     }
 
     /// Writes `f` of the editor's pattern for the command `what`; with `keep` (a drag that
-    /// wrote already) the Undo stays the one of the drag's first write. Whether it changed.
+    /// wrote already) the change joins the step of the drag's first write. Whether it changed.
     fn drum_edit(
         &mut self,
         m: Machine,
@@ -769,16 +769,7 @@ impl App {
         };
         let (r, p) = (m.row(), self.drum_editors[m.index()].pattern);
         let after = f(&before);
-        let prev = if keep { self.undo.clone() } else { None };
-        let changed = self.write_pattern(r, p, &after, what);
-        if changed
-            && let Some(u) = prev
-            && u.row == r
-            && u.pattern == p
-        {
-            self.undo = Some(u);
-        }
-        changed
+        self.write_pattern_as(r, p, &after, what, keep)
     }
 
     /// Runs what the window of drum machine `m` asked for.
