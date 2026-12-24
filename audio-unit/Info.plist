@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AudioComponents</key>
+	<array>
+		<dict>
+			<key>description</key>
+			<string>OpenRB-338 (ReBirth RB-338): four sections on MIDI channels 1 to 4</string>
+			<key>factoryFunction</key>
+			<string>OpenRB338Factory</string>
+			<key>manufacturer</key>
+			<string>Orbs</string>
+			<key>name</key>
+			<string>OpenRB-338: OpenRB-338</string>
+			<key>sandboxSafe</key>
+			<true/>
+			<key>subtype</key>
+			<string>Or38</string>
+			<key>tags</key>
+			<array>
+				<string>Synthesizer</string>
+			</array>
+			<key>type</key>
+			<string>aumu</string>
+			<key>version</key>
+			<integer>1707012</integer>
+		</dict>
+		<dict>
+			<key>description</key>
+			<string>OpenRB-338, every note to the second 303</string>
+			<key>factoryFunction</key>
+			<string>OpenRB338Factory</string>
+			<key>manufacturer</key>
+			<string>Orbs</string>
+			<key>name</key>
+			<string>OpenRB-338: OpenRB-338 (303-2)</string>
+			<key>sandboxSafe</key>
+			<true/>
+			<key>subtype</key>
+			<string>Orb2</string>
+			<key>tags</key>
+			<array>
+				<string>Synthesizer</string>
+			</array>
+			<key>type</key>
+			<string>aumu</string>
+			<key>version</key>
+			<integer>1707012</integer>
+		</dict>
+		<dict>
+			<key>description</key>
+			<string>OpenRB-338, every note to the 808</string>
+			<key>factoryFunction</key>
+			<string>OpenRB338Factory</string>
+			<key>manufacturer</key>
+			<string>Orbs</string>
+			<key>name</key>
+			<string>OpenRB-338: OpenRB-338 (808)</string>
+			<key>sandboxSafe</key>
+			<true/>
+			<key>subtype</key>
+			<string>Orb8</string>
+			<key>tags</key>
+			<array>
+				<string>Synthesizer</string>
+			</array>
+			<key>type</key>
+			<string>aumu</string>
+			<key>version</key>
+			<integer>1707012</integer>
+		</dict>
+		<dict>
+			<key>description</key>
+			<string>OpenRB-338, every note to the 909</string>
+			<key>factoryFunction</key>
+			<string>OpenRB338Factory</string>
+			<key>manufacturer</key>
+			<string>Orbs</string>
+			<key>name</key>
+			<string>OpenRB-338: OpenRB-338 (909)</string>
+			<key>sandboxSafe</key>
+			<true/>
+			<key>subtype</key>
+			<string>Orb9</string>
+			<key>tags</key>
+			<array>
+				<string>Synthesizer</string>
+			</array>
+			<key>type</key>
+			<string>aumu</string>
+			<key>version</key>
+			<integer>1707012</integer>
+		</dict>
+	</array>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>OpenRB-338</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.openrb338.audiounit</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>OpenRB-338</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2026.1204.1105</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleVersion</key>
+	<string>2026.1204.1105</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
